@@ -5,8 +5,10 @@ import cleanGitRef from 'clean-git-ref'
 
 import { AlreadyExistsError } from '../errors/AlreadyExistsError.js'
 import { InvalidRefNameError } from '../errors/InvalidRefNameError.js'
+import { NotFoundError } from '../errors/NotFoundError.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
 import validRef from '../utils/isValidRef.js'
+import { resolveCommit } from '../utils/resolveCommit.js'
 
 /**
  * Create a branch
@@ -53,10 +55,13 @@ export async function _branch({
     oid = await GitRefManager.resolve({ fs, gitdir, ref: object || 'HEAD' })
   } catch (e) {
     // Probably an empty repo
+    if (!(e instanceof NotFoundError)) throw e
   }
 
-  // Create a new ref that points at the current commit
+  // Create a new ref that points at the current commit,
+  // peeling annotated tags to the commit they point to
   if (oid) {
+    oid = (await resolveCommit({ fs, cache: {}, gitdir, oid })).oid
     await GitRefManager.writeRef({ fs, gitdir, ref: fullref, value: oid })
   }
 

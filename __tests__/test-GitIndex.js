@@ -120,4 +120,230 @@ describe('GitIndex', () => {
       }
     )
   })
+
+  it('notices an index rewritten by another cache in the same second', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-GitIndex')
+    const indexPath = `${gitdir}/index`
+    const oid1 = 'e965047ad7c57865823c7d992b1d046ea66edf78'
+    const oid2 = 'c944ebc28f05731ef588ac6298485ba5e8bf3704'
+    // Give each version of the index file a timestamp in the same second, one
+    // millisecond apart, so the test does not depend on how fast it runs.
+    let version = 0
+    const write = fs.write.bind(fs)
+    fs.write = (filepath, ...args) => {
+      if (filepath === indexPath) version++
+      return write(filepath, ...args)
+    }
+    const lstat = fs.lstat.bind(fs)
+    fs.lstat = async filepath => {
+      const stats = await lstat(filepath)
+      if (stats && filepath === indexPath) {
+        stats.mtimeMs = stats.ctimeMs = 1700000000000 + version
+      }
+      return stats
+    }
+    const cacheA = {}
+    // Test
+    await GitIndexManager.acquire(
+      { fs, gitdir, cache: cacheA },
+      async index => {
+        index.insert({ filepath: 'a.txt', oid: oid1 })
+      }
+    )
+    // Another cache rewrites the index. The file keeps its size, so only the
+    // sub-second part of the timestamps tells the two versions apart.
+    await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
+      index.insert({ filepath: 'a.txt', oid: oid2 })
+    })
+    await GitIndexManager.acquire(
+      { fs, gitdir, cache: cacheA },
+      async index => {
+        expect(index.entriesMap.get('a.txt').oid).toBe(oid2)
+      }
+    )
+  })
+
+  it('discards cached index changes when the closure throws', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-GitIndex')
+    const oid = 'e965047ad7c57865823c7d992b1d046ea66edf78'
+    const cache = {}
+    let before
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      before = index.render()
+    })
+    // Test
+    const failure = new Error('closure failed')
+    await expect(
+      GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+        index.insert({ filepath: 'ghost.txt', oid })
+        throw failure
+      })
+    ).rejects.toBe(failure)
+    // The insert was never written to disk, so it must not survive in the
+    // cache either - otherwise the next write flushes a half-applied change.
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      expect(index.render()).toEqual(before)
+      expect(index.entriesMap.has('ghost.txt')).toBe(false)
+    })
+    await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
+      expect(index.entriesMap.has('ghost.txt')).toBe(false)
+    })
+  })
+
+  it('discards cached index changes when writing the index fails', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-GitIndex')
+    const indexPath = `${gitdir}/index`
+    const oid = 'e965047ad7c57865823c7d992b1d046ea66edf78'
+    const cache = {}
+    let before
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      before = index.render()
+    })
+    const failure = new Error('ENOSPC: no space left on device')
+    let failing = true
+    let writes = 0
+    const write = fs.write.bind(fs)
+    fs.write = async (filepath, ...args) => {
+      if (filepath === indexPath) {
+        if (failing) throw failure
+        writes++
+      }
+      return write(filepath, ...args)
+    }
+    // Test
+    await expect(
+      GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+        index.insert({ filepath: 'ghost.txt', oid })
+      })
+    ).rejects.toBe(failure)
+    // The insert was never written to disk, so it must not survive in the
+    // cache either - otherwise the next acquire tries to write it, even one
+    // that only reads, and fails for as long as the index cannot be written.
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      expect(index.render()).toEqual(before)
+    })
+    failing = false
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      expect(index.entriesMap.has('ghost.txt')).toBe(false)
+    })
+    expect(writes).toBe(0)
+    await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
+      expect(index.entriesMap.has('ghost.txt')).toBe(false)
+    })
+  })
+
+  it('discards cached index changes when serializing the index fails', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-GitIndex')
+    const oid = 'e965047ad7c57865823c7d992b1d046ea66edf78'
+    const cache = {}
+    let before
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      before = index.render()
+    })
+    // Test
+    const failure = new Error('cannot serialize the index')
+    await expect(
+      GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+        index.insert({ filepath: 'ghost.txt', oid })
+        index.toObject = async () => {
+          throw failure
+        }
+      })
+    ).rejects.toBe(failure)
+    // An index that cannot be serialized must not stay in the cache -
+    // otherwise every later acquire fails on it too.
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      expect(index.render()).toEqual(before)
+    })
+  })
+
+  it('GitIndex.from(buffer) - version 3 extended flags', async () => {
+    // Setup: an index written by canonical git after
+    // `git update-index --skip-worktree c.txt` and `git add -N b.txt`
+    const { fs, gitdir } = await makeFixture('test-GitIndex-v3')
+    const buffer = await fs.read(path.join(gitdir, 'index'))
+    // Test
+    const index = await GitIndex.from(buffer)
+    expect(index.render()).toMatchInlineSnapshot(`
+      "100644 78981922613b2afb6025042ff6bd878ac1994e85    a.txt
+      100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391    b.txt
+      100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20    c.txt"
+    `)
+    const flags = filepath => index.entriesMap.get(filepath).flags
+    expect(flags('a.txt')).toMatchObject({
+      extended: false,
+      skipWorktree: false,
+      intentToAdd: false,
+    })
+    expect(flags('b.txt')).toMatchObject({
+      extended: true,
+      skipWorktree: false,
+      intentToAdd: true,
+    })
+    expect(flags('c.txt')).toMatchObject({
+      extended: true,
+      skipWorktree: true,
+      intentToAdd: false,
+    })
+    // Writing it back keeps version 3 and the extended flags
+    const buffer2 = await index.toObject()
+    expect(buffer.slice(0, buffer2.length - 20)).toEqual(buffer2.slice(0, -20))
+  })
+
+  it('GitIndex.insert keeps skip-worktree and clears intent-to-add', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-GitIndex-v3')
+    const buffer = await fs.read(path.join(gitdir, 'index'))
+    const index = await GitIndex.from(buffer)
+    // Test
+    index.insert({
+      filepath: 'b.txt',
+      oid: '61780798228d17af2d34fce4cfbdf35556832472',
+    })
+    index.insert({
+      filepath: 'c.txt',
+      oid: '61780798228d17af2d34fce4cfbdf35556832472',
+    })
+    const buffer2 = await index.toObject()
+    expect(buffer2.readUInt32BE(4)).toBe(3)
+    const index2 = await GitIndex.from(buffer2)
+    const flags = filepath => index2.entriesMap.get(filepath).flags
+    expect(flags('b.txt')).toMatchObject({
+      extended: false,
+      skipWorktree: false,
+      intentToAdd: false,
+    })
+    expect(flags('c.txt')).toMatchObject({
+      extended: true,
+      skipWorktree: true,
+      intentToAdd: false,
+    })
+  })
+
+  it('GitIndex writes version 2 when no entry needs extended flags', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-GitIndex-v3')
+    const buffer = await fs.read(path.join(gitdir, 'index'))
+    const index = await GitIndex.from(buffer)
+    // Test
+    index.insert({
+      filepath: 'b.txt',
+      oid: '61780798228d17af2d34fce4cfbdf35556832472',
+    })
+    index.entriesMap.get('c.txt').flags.skipWorktree = false
+    const buffer2 = await index.toObject()
+    expect(buffer2.readUInt32BE(4)).toBe(2)
+    const index2 = await GitIndex.from(buffer2)
+    for (const entry of index2.entries) {
+      expect(entry.flags).toMatchObject({
+        extended: false,
+        skipWorktree: false,
+        intentToAdd: false,
+      })
+    }
+  })
 })

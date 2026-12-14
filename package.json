@@ -100,6 +100,7 @@
     "index.js",
     "index.d.ts",
     "index.umd.min.js",
+    "index.umd.min.js.LICENSE.txt",
     "index.umd.min.d.ts",
     "index.umd.min.js.map",
     "managers/*",
@@ -114,8 +115,6 @@
     "minimisted": "^2.0.0",
     "pako": "^1.0.10",
     "pify": "^4.0.1",
-    "readable-stream": "^4.0.0",
-    "sha.js": "^2.4.12",
     "simple-get": "^4.0.1"
   },
   "devDependencies": {

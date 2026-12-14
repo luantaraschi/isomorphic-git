@@ -9,6 +9,7 @@ import {
   log,
   statusMatrix,
   commit as gitCommit,
+  annotatedTag,
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
@@ -140,6 +141,85 @@ describe('merge', () => {
     })
     expect(m.oid).toEqual(desiredOid)
     expect(m.alreadyMerged).toBeFalsy()
+    expect(m.fastForward).toBeTruthy()
+    const oid = await resolveRef({
+      fs,
+      gitdir,
+      ref: 'master',
+    })
+    expect(oid).toEqual(desiredOid)
+  })
+
+  it('merge annotated tag of newest into master', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-merge')
+    await annotatedTag({
+      fs,
+      gitdir,
+      ref: 'newest-tag',
+      object: 'newest',
+      message: 'annotated tag',
+      tagger: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+    })
+    // Test
+    const desiredOid = await resolveRef({
+      fs,
+      gitdir,
+      ref: 'newest',
+    })
+    const m = await merge({
+      fs,
+      gitdir,
+      ours: 'master',
+      theirs: 'newest-tag',
+      fastForwardOnly: true,
+    })
+    expect(m.oid).toEqual(desiredOid)
+    expect(m.fastForward).toBeTruthy()
+    const oid = await resolveRef({
+      fs,
+      gitdir,
+      ref: 'master',
+    })
+    expect(oid).toEqual(desiredOid)
+  })
+
+  it('merge annotated tag oid of newest into master', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-merge')
+    await annotatedTag({
+      fs,
+      gitdir,
+      ref: 'newest-tag',
+      object: 'newest',
+      message: 'annotated tag',
+      tagger: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+    })
+    const tagOid = await resolveRef({ fs, gitdir, ref: 'newest-tag' })
+    // Test
+    const desiredOid = await resolveRef({
+      fs,
+      gitdir,
+      ref: 'newest',
+    })
+    const m = await merge({
+      fs,
+      gitdir,
+      ours: 'master',
+      theirs: tagOid,
+      fastForwardOnly: true,
+    })
+    expect(m.oid).toEqual(desiredOid)
     expect(m.fastForward).toBeTruthy()
     const oid = await resolveRef({
       fs,
@@ -1241,7 +1321,7 @@ describe('merge', () => {
       entry.commit.message.replace('\n', '')
     )
     expect(messages.join()).toEqual(
-      [`Merge branch 'other' into master`, 'Add b.txt', 'Add a.txt'].join()
+      [`Merge branch 'other' into master`, 'Add a.txt', 'Add b.txt'].join()
     )
   })
 
@@ -1377,8 +1457,8 @@ describe('merge', () => {
     expect(messages.join()).toEqual(
       [
         `Merge branch 'other' into master`,
-        'Add file in different nested directory on other',
         'Add file in nested directory on master',
+        'Add file in different nested directory on other',
       ].join()
     )
   })

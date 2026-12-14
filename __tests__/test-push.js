@@ -8,6 +8,7 @@ import {
   resolveRef,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
+import { GitPktLine } from 'isomorphic-git/internal-apis'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
@@ -170,6 +171,78 @@ describe('push', () => {
       },
     ])
   })
+  it('push with ref !== remoteRef does not corrupt the local remote-tracking ref name', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-push')
+    const oid = 'c03e131196f43a78888415924bcdcbf3090f3316' // local master's oid, per the sibling test above
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'remote.karma.url',
+      value: 'http://fake-server.invalid/test-push-server.git',
+    })
+    // A fake http client standing in for the real mock git server, so this
+    // regression doesn't depend on network access. It only needs to get far
+    // enough for push() to reach "Update the local copy of the remote ref".
+    const pkt = line => (line.length + 4).toString(16).padStart(4, '0') + line
+    const capabilities = 'report-status side-band-64k'
+    const discoverBody =
+      pkt('# service=git-receive-pack\n') +
+      '0000' +
+      pkt(
+        `0000000000000000000000000000000000000000 capabilities^{}\x00${capabilities}\n`
+      ) +
+      '0000'
+    const innerReport =
+      pkt('unpack ok\n') + pkt('ok refs/heads/foobar\n') + '0000'
+    const connectBody = pkt('\x01' + innerReport) + '0000'
+    const fakeHttp = /** @type {any} */ ({
+      async request({ method, url }) {
+        if (method === 'GET') {
+          return {
+            url,
+            method,
+            statusCode: 200,
+            statusMessage: 'OK',
+            headers: {
+              'content-type': 'application/x-git-receive-pack-advertisement',
+            },
+            body: [Buffer.from(discoverBody)],
+          }
+        }
+        return {
+          url,
+          method,
+          statusCode: 200,
+          statusMessage: 'OK',
+          headers: {},
+          body: [Buffer.from(connectBody)],
+        }
+      },
+    })
+    // Test
+    // Regression: the local-ref-update path used to build
+    // `refs/remotes/${remote}/${fullRemoteRef.replace('refs/heads', '')}`,
+    // which drops "refs/heads" but keeps its trailing slash, producing
+    // "refs/remotes/karma//foobar". `join()` used to silently collapse that
+    // double slash when writing to disk, but the ref-name validator added for
+    // GHSA-h3c3-jh3g-8hcc checks the raw string first and correctly rejects
+    // consecutive slashes as invalid, surfacing the pre-existing construction
+    // bug as a hard failure. See src/commands/push.js.
+    const res = await push({
+      fs,
+      http: fakeHttp,
+      gitdir,
+      remote: 'karma',
+      ref: 'master',
+      remoteRef: 'foobar',
+    })
+    expect(res.ok).toBe(true)
+    expect(res.refs['refs/heads/foobar'].ok).toBe(true)
+    expect(
+      await resolveRef({ fs, gitdir, ref: 'refs/remotes/karma/foobar' })
+    ).toEqual(oid)
+  })
   it('push with lightweight tag', async () => {
     // Setup
     const { fs, gitdir } = await makeFixture('test-push')
@@ -213,6 +286,39 @@ describe('push', () => {
     expect(await fs.exists(`${gitdir}/refs/remotes/karma/refs/tags`)).toBe(
       false
     )
+  })
+  it('fast-forwards a remote branch from a lightweight tag', async () => {
+    const { fs, gitdir } = await makeFixture('test-push')
+    const result = await push({
+      fs,
+      http,
+      gitdir,
+      url: `http://${localhost}:8888/test-push-server.git`,
+      ref: 'refs/tags/lightweight-tag',
+      remoteRef: 'master',
+    })
+    expect(result.refs['refs/heads/master'].ok).toBe(true)
+    expect(
+      await resolveRef({ fs, gitdir, ref: 'refs/remotes/origin/master' })
+    ).toEqual(
+      await resolveRef({ fs, gitdir, ref: 'refs/tags/lightweight-tag' })
+    )
+  })
+  it('rejects replacing a remote tag from a local branch without force', async () => {
+    const { fs, gitdir } = await makeFixture('test-git-http-mock-server')
+    await expect(
+      push({
+        fs,
+        http,
+        gitdir,
+        url: `http://${localhost}:8888/test-git-http-mock-server.git`,
+        ref: 'refs/heads/main',
+        remoteRef: 'refs/tags/v1.3.1',
+      })
+    ).rejects.toMatchObject({
+      code: Errors.PushRejectedError.code,
+      data: { reason: 'tag-exists' },
+    })
   })
   it('push with annotated tag', async () => {
     // Setup
@@ -318,6 +424,53 @@ describe('push', () => {
     }
     expect(err).toBeDefined()
     expect(err.code).toEqual(Errors.UnknownTransportError.code)
+  })
+
+  it('push with signal', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-push')
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'remote.signal.url',
+      value: `http://${localhost}:8888/test-push-server.git`,
+    })
+
+    // Test
+    let abortController
+    let signal
+
+    if (typeof AbortController !== 'undefined') {
+      abortController = new AbortController()
+      signal = abortController.signal
+
+      setTimeout(() => {
+        abortController.abort()
+      }, 0)
+    }
+
+    let error = null
+    let res
+    try {
+      res = await push({
+        fs,
+        http,
+        gitdir,
+        remote: 'signal',
+        ref: 'master',
+        signal,
+      })
+    } catch (err) {
+      error = err.message
+    }
+
+    if (abortController) {
+      expect(error).toContain('The operation was aborted')
+    } else {
+      expect(error).toBeNull()
+      expect(res).toBeTruthy()
+      expect(res && res.ok).toBe(true)
+    }
   })
 
   it('push with Basic Auth', async () => {
@@ -729,5 +882,69 @@ describe('push', () => {
     expect(err).toBeDefined()
     expect(err instanceof Errors.UserCanceledError).toBe(true)
     expect(err.code).toBe('UserCanceledError')
+  })
+
+  // Regression: #2421 — push against an advanced remote must throw
+  // PushRejectedError (not-fast-forward), not NotFoundError from merge-base.
+  // git-http-mock-server uses copy-on-write for pushes, so advertise a remote
+  // tip oid that is intentionally absent from the local object store.
+  it('push against advanced remote throws PushRejectedError', async () => {
+    const { fs, gitdir } = await makeFixture('test-push')
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'remote.karma.url',
+      value: `http://${localhost}:8888/test-push-server.git`,
+    })
+    // Valid-looking oid that is not present in the test-push fixture
+    const missingRemoteOid = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+    const mockHttp = {
+      request: async ({ url, method }) => {
+        if (method === 'GET' && /info\/refs/.test(url)) {
+          const caps =
+            'report-status delete-refs side-band-64k quiet ofs-delta agent=git/mock'
+          const advertisement = Buffer.concat([
+            GitPktLine.encode('# service=git-receive-pack\n'),
+            GitPktLine.flush(),
+            GitPktLine.encode(
+              `${missingRemoteOid} refs/heads/master\0${caps}\n`
+            ),
+            GitPktLine.flush(),
+          ])
+          return {
+            url,
+            method,
+            statusCode: 200,
+            statusMessage: 'OK',
+            headers: {
+              'content-type': 'application/x-git-receive-pack-advertisement',
+            },
+            body: (async function* () {
+              yield advertisement
+            })(),
+          }
+        }
+        throw new Error(`unexpected request ${method} ${url}`)
+      },
+    }
+
+    let err
+    try {
+      await push({
+        fs,
+        http: mockHttp,
+        gitdir,
+        remote: 'karma',
+        ref: 'refs/heads/master',
+      })
+    } catch (e) {
+      err = e
+    }
+
+    expect(err).toBeDefined()
+    expect(err instanceof Errors.NotFoundError).toBe(false)
+    expect(err instanceof Errors.PushRejectedError).toBe(true)
+    expect(err.code).toBe(Errors.PushRejectedError.code)
+    expect(err.data.reason).toBe('not-fast-forward')
   })
 })

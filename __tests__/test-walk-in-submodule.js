@@ -9,6 +9,7 @@ import {
   add,
   commit,
   hashBlob,
+  updateIndex,
 } from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
@@ -710,5 +711,119 @@ describe('walk', () => {
       })
     ).oid
     expect(computedOid).toBe(entry.workdir.oid)
+  })
+
+  it('writes a stat refresh asked for after the walk has finished', async () => {
+    // Setup
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-walk')
+    // A tracked, unmodified file with blank stat info in the index
+    await fs.write(`${dir}/e.txt`, 'e')
+    const { oid } = await hashBlob({ object: 'e' })
+    await updateIndex({ fs, dir, gitdir, filepath: 'e.txt', oid, add: true })
+    // Count the writes to the index file
+    let indexWrites = 0
+    const write = fs.write.bind(fs)
+    fs.write = (filepath, ...args) => {
+      if (filepath === `${gitdirsmfullpath}/index`) indexWrites++
+      return write(filepath, ...args)
+    }
+    // Test
+    const [entry] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) =>
+        filepath === 'e.txt' ? workdir : undefined,
+    })
+    // Nothing asked for the oid during the walk, so there was nothing to write
+    expect(indexWrites).toBe(0)
+    // The walk is over, so this refresh is written right away
+    expect(await entry.oid()).toBe(oid)
+    expect(indexWrites).toBe(1)
+    // The stat info is up to date now, so the next walk has nothing to write
+    await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) =>
+        filepath === 'e.txt' ? workdir.oid() : undefined,
+    })
+    expect(indexWrites).toBe(1)
+  })
+
+  it('does not refresh an entry that changed during the walk', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-walk')
+    // A tracked, unmodified file with blank stat info in the index
+    await fs.write(`${dir}/e.txt`, 'e')
+    const { oid } = await hashBlob({ object: 'e' })
+    await updateIndex({ fs, dir, gitdir, filepath: 'e.txt', oid, add: true })
+    // Test
+    await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) => {
+        if (filepath !== 'e.txt') return
+        // Queue a refresh for the old content, then stage new content
+        // before the walk ends and the queue is written.
+        await workdir.oid()
+        await fs.write(`${dir}/e.txt`, 'changed')
+        await add({ fs, dir, gitdir, filepath: 'e.txt' })
+      },
+    })
+    // The queued refresh must not overwrite the newer entry
+    const { oid: changed } = await hashBlob({ object: 'changed' })
+    const [staged] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [STAGE()],
+      map: async (filepath, [stage]) =>
+        filepath === 'e.txt' ? stage.oid() : undefined,
+    })
+    expect(staged).toBe(changed)
+  })
+
+  it('checks the index once per walk, plus once per changed file', async () => {
+    // Setup
+    const {
+      fs,
+      dir,
+      gitdirsmfullpath: gitdir,
+    } = await makeFixtureAsSubmodule('test-walk')
+    const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt']
+    for (const filepath of files) {
+      await fs.write(`${dir}/${filepath}`, filepath)
+      await add({ fs, dir, gitdir, filepath })
+    }
+    // A tracked, unmodified file with blank stat info in the index
+    await fs.write(`${dir}/e.txt`, 'e')
+    const { oid } = await hashBlob({ object: 'e' })
+    await updateIndex({ fs, dir, gitdir, filepath: 'e.txt', oid, add: true })
+    let indexChecks = 0
+    const lstat = fs.lstat.bind(fs)
+    fs.lstat = (filepath, ...args) => {
+      if (filepath === `${gitdir}/index`) indexChecks++
+      return lstat(filepath, ...args)
+    }
+    // Test
+    await walk({
+      fs,
+      dir,
+      gitdir,
+      // No stat refresh, so `flush` does not check the index
+      trees: [WORKDIR({ refresh: false })],
+      map: async (filepath, [workdir]) =>
+        files.includes(filepath) || filepath === 'e.txt'
+          ? workdir.oid()
+          : undefined,
+    })
+    // One for the walk, and one for e.txt, whose stats differ
+    expect(indexChecks).toBe(2)
   })
 })

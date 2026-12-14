@@ -26,7 +26,7 @@ The project includes type definitions so you can enjoy static type-checking and 
 The original author of the project ([Billie Hilton](https://github.com/billiegoose)) left the project, but the project is still maintained by two volunteers:
 
 * [@jcubic](https://github.com/jcubic) (most active)
-* [@mojavelinux](https://github.com/mojavelinux)
+* [@luantaraschi](https://github.com/luantaraschi)
 
 But they don't write much code, mainly do code review and try to answer to issues and on Gitter, they just don't want the project to die. So you can say that this project is community driven (as jcubic always reply to issues). Which means that if you want a feature to be implemented you need to do this yourself or find someone that is willing to write the code for you. The project have some money on [OpenCollective](https://opencollective.com/isomorphic-git) and we can spend it on some development, if you find someone that is willing to code in exchange to some bucks (it may be you), but we don't have a lot so don't expect to have full sallary.
 
@@ -109,7 +109,7 @@ import git from 'isomorphic-git'
 // or
 import * as git from 'isomorphic-git'
 // or
-import {plugins, clone, commit, push} from 'isomorphic-git'
+import {add, clone, commit, push} from 'isomorphic-git'
 ```
 
 View the full [Getting Started guide](https://isomorphic-git.github.io/docs/quickstart.html) on the docs website.
@@ -168,6 +168,7 @@ unless there is a major version bump.
 - [annotatedTag](https://isomorphic-git.github.io/docs/annotatedTag.html)
 - [branch](https://isomorphic-git.github.io/docs/branch.html)
 - [checkout](https://isomorphic-git.github.io/docs/checkout.html)
+- [cherryPick](https://isomorphic-git.github.io/docs/cherryPick.html)
 - [clone](https://isomorphic-git.github.io/docs/clone.html)
 - [commit](https://isomorphic-git.github.io/docs/commit.html)
 - [currentBranch](https://isomorphic-git.github.io/docs/currentBranch.html)
@@ -454,6 +455,25 @@ Thanks goes to these wonderful people ([emoji key](https://github.com/kentcdodds
     <td align="center"><a href="https://github.com/amxmln"><img src="https://avatars.githubusercontent.com/u/15271679?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Amadeus Maximilian</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=amxmln" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/issues?q=author%3Aamxmln" title="Bug reports">🐛</a></td>
     <td align="center"><a href="http://toxik.us/"><img src="https://avatars.githubusercontent.com/u/235319?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Alexandru Georoceanu</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=toxik" title="Code">💻</a></td>
     <td align="center"><a href="https://github.com/arisgk"><img src="https://avatars.githubusercontent.com/u/4354335?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Aris Goudouras</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=arisgk" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=arisgk" title="Documentation">📖</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=arisgk" title="Tests">⚠️</a> <a href="https://github.com/isomorphic-git/isomorphic-git/issues?q=author%3Aarisgk" title="Bug reports">🐛</a></td>
+    <td align="center"><a href="https://github.com/TonyWu2333"><img src="https://avatars.githubusercontent.com/u/75903587?v=4?s=60" width="60px;" alt=""/><br /><sub><b>TonyWu</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=TonyWu2333" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=TonyWu2333" title="Tests">⚠️</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=TonyWu2333" title="Documentation">📖</a></td>
+    <td align="center"><a href="https://github.com/MadalinTurluianu"><img src="https://avatars.githubusercontent.com/u/81984912?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Madalin Turluianu</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=MadalinTurluianu" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=MadalinTurluianu" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://nandan.fyi"><img src="https://avatars.githubusercontent.com/u/74198723?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Nandan Varma</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=nandan-varma" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=nandan-varma" title="Tests">⚠️</a></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://github.com/ewraj"><img src="https://avatars.githubusercontent.com/u/212665522?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Raj Royal</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ewraj" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ewraj" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://github.com/macabeus"><img src="https://avatars.githubusercontent.com/u/9501115?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Bruno Macabeus</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=macabeus" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=macabeus" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://github.com/snowyukitty"><img src="https://avatars.githubusercontent.com/u/270071858?v=4?s=60" width="60px;" alt=""/><br /><sub><b>snowyukitty</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=snowyukitty" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=snowyukitty" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://github.com/ShahabAhmed01"><img src="https://avatars.githubusercontent.com/u/192491541?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Shahab Ahmed</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ShahabAhmed01" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ShahabAhmed01" title="Tests">⚠️</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ShahabAhmed01" title="Documentation">📖</a></td>
+    <td align="center"><a href="https://github.com/wleeaf"><img src="https://avatars.githubusercontent.com/u/179125857?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Wleeaf</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=wleeaf" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=wleeaf" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://github.com/SergioSRcode"><img src="https://avatars.githubusercontent.com/u/104135678?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Sergio</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=SergioSRcode" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=SergioSRcode" title="Documentation">📖</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=SergioSRcode" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://onmax.me/hire"><img src="https://avatars.githubusercontent.com/u/22072217?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Max</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=onmax" title="Code">💻</a></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://github.com/bardbess"><img src="https://avatars.githubusercontent.com/u/603684?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Bardoe Bess</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=bardbess" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=bardbess" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://linkedin.com/in/sebastien-tardif"><img src="https://avatars.githubusercontent.com/u/1413412?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Sebastien Tardif</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=SebTardif" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=SebTardif" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://github.com/luantaraschi"><img src="https://avatars.githubusercontent.com/u/130802253?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Luan Taraschi</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=luantaraschi" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/pulls?q=is%3Apr+reviewed-by%3Aluantaraschi" title="Reviewed Pull Requests">👀</a> <a href="#maintenance-luantaraschi" title="Maintenance">🚧</a></td>
+    <td align="center"><a href="https://www.nscc.ca/"><img src="https://avatars.githubusercontent.com/u/6243082?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Michael Caines</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=w0244079" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=w0244079" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://github.com/ZainnQureshii"><img src="https://avatars.githubusercontent.com/u/43629888?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Zain Qureshi</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ZainnQureshii" title="Code">💻</a></td>
   </tr>
 </table>
 

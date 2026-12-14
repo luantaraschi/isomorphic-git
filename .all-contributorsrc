@@ -958,6 +958,158 @@
         "test",
         "bug"
       ]
+    },
+    {
+      "login": "TonyWu2333",
+      "name": "TonyWu",
+      "avatar_url": "https://avatars.githubusercontent.com/u/75903587?v=4",
+      "profile": "https://github.com/TonyWu2333",
+      "contributions": [
+        "code",
+        "test",
+        "doc"
+      ]
+    },
+    {
+      "login": "MadalinTurluianu",
+      "name": "Madalin Turluianu",
+      "avatar_url": "https://avatars.githubusercontent.com/u/81984912?v=4",
+      "profile": "https://github.com/MadalinTurluianu",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "nandan-varma",
+      "name": "Nandan Varma",
+      "avatar_url": "https://avatars.githubusercontent.com/u/74198723?v=4",
+      "profile": "https://nandan.fyi",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "ewraj",
+      "name": "Raj Royal",
+      "avatar_url": "https://avatars.githubusercontent.com/u/212665522?v=4",
+      "profile": "https://github.com/ewraj",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "macabeus",
+      "name": "Bruno Macabeus",
+      "avatar_url": "https://avatars.githubusercontent.com/u/9501115?v=4",
+      "profile": "https://github.com/macabeus",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "snowyukitty",
+      "name": "snowyukitty",
+      "avatar_url": "https://avatars.githubusercontent.com/u/270071858?v=4",
+      "profile": "https://github.com/snowyukitty",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "ShahabAhmed01",
+      "name": "Shahab Ahmed",
+      "avatar_url": "https://avatars.githubusercontent.com/u/192491541?v=4",
+      "profile": "https://github.com/ShahabAhmed01",
+      "contributions": [
+        "code",
+        "test",
+        "doc"
+      ]
+    },
+    {
+      "login": "wleeaf",
+      "name": "Wleeaf",
+      "avatar_url": "https://avatars.githubusercontent.com/u/179125857?v=4",
+      "profile": "https://github.com/wleeaf",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "SergioSRcode",
+      "name": "Sergio",
+      "avatar_url": "https://avatars.githubusercontent.com/u/104135678?v=4",
+      "profile": "https://github.com/SergioSRcode",
+      "contributions": [
+        "code",
+        "doc",
+        "test"
+      ]
+    },
+    {
+      "login": "onmax",
+      "name": "Max",
+      "avatar_url": "https://avatars.githubusercontent.com/u/22072217?v=4",
+      "profile": "https://onmax.me/hire",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "bardbess",
+      "name": "Bardoe Bess",
+      "avatar_url": "https://avatars.githubusercontent.com/u/603684?v=4",
+      "profile": "https://github.com/bardbess",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "SebTardif",
+      "name": "Sebastien Tardif",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1413412?v=4",
+      "profile": "https://linkedin.com/in/sebastien-tardif",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "luantaraschi",
+      "name": "Luan Taraschi",
+      "avatar_url": "https://avatars.githubusercontent.com/u/130802253?v=4",
+      "profile": "https://github.com/luantaraschi",
+      "contributions": [
+        "code",
+        "review",
+        "maintenance"
+      ]
+    },
+    {
+      "login": "w0244079",
+      "name": "Michael Caines",
+      "avatar_url": "https://avatars.githubusercontent.com/u/6243082?v=4",
+      "profile": "https://www.nscc.ca/",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "ZainnQureshii",
+      "name": "Zain Qureshi",
+      "avatar_url": "https://avatars.githubusercontent.com/u/43629888?v=4",
+      "profile": "https://github.com/ZainnQureshii",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "commitConvention": "angular"

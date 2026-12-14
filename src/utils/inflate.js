@@ -2,21 +2,50 @@
 /* global DecompressionStream */
 import pako from 'pako'
 
+import { DecompressionError } from '../errors/DecompressionError.js'
+
+import { nativeInflate } from './nativeInflate.js'
+
 let supportsDecompressionStream = false
 
-export async function inflate(buffer) {
+export async function inflate(buffer, maxSize) {
   if (supportsDecompressionStream === null) {
     supportsDecompressionStream = testDecompressionStream()
   }
-  return supportsDecompressionStream
-    ? browserInflate(buffer)
-    : pako.inflate(buffer)
+  try {
+    if (typeof maxSize === 'number') {
+      // Chunked pako can stop after one output block. The native stream may
+      // hand back the whole result in a single read, which is the allocation
+      // this limit exists to avoid.
+      return inflateBounded(buffer, maxSize)
+    }
+    return supportsDecompressionStream
+      ? await nativeInflate(buffer)
+      : pako.inflate(buffer)
+  } catch (err) {
+    if (typeof err === 'string') {
+      // Pako throws strings for corrupt data; preserve existing Error objects.
+      throw new DecompressionError(err)
+    }
+    throw err
+  }
 }
 
-async function browserInflate(buffer) {
-  const ds = new DecompressionStream('deflate')
-  const d = new Blob([buffer]).stream().pipeThrough(ds)
-  return new Uint8Array(await new Response(d).arrayBuffer())
+function inflateBounded(buffer, maxSize) {
+  const inflator = new pako.Inflate()
+  let produced = 0
+  inflator.onData = chunk => {
+    produced += chunk.length
+    if (produced > maxSize) {
+      throw new DecompressionError('inflated data exceeds the expected size')
+    }
+    inflator.chunks.push(chunk)
+  }
+  const ok = inflator.push(buffer, true)
+  if (!ok || inflator.err) {
+    throw new DecompressionError(inflator.msg || 'deflate failed')
+  }
+  return inflator.result
 }
 
 function testDecompressionStream() {

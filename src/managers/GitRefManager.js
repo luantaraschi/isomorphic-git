@@ -1,5 +1,7 @@
 import '../typedefs.js'
 
+import cleanGitRef from 'clean-git-ref'
+
 // This is a convenience wrapper for reading and writing files in the 'refs' directory.
 import { InternalError } from '../errors/InternalError.js'
 import { InvalidOidError } from '../errors/InvalidOidError.js'
@@ -9,6 +11,7 @@ import { NotFoundError } from '../errors/NotFoundError.js'
 import { GitPackedRefs } from '../models/GitPackedRefs.js'
 import { GitRefSpecSet } from '../models/GitRefSpecSet.js'
 import { compareRefNames } from '../utils/compareRefNames.js'
+import validRef from '../utils/isValidRef.js'
 import { join } from '../utils/join.js'
 import { acquireLock } from '../utils/lock.js'
 
@@ -34,6 +37,13 @@ const GIT_FILES = ['config', 'description', 'index', 'shallow', 'commondir']
 function assertWritableRef(ref) {
   if (GIT_FILES.includes(ref)) {
     throw new InvalidRefNameError(ref, `refs/heads/${ref}`)
+  }
+  // A ref name is joined onto gitdir with `join()`, which collapses `..`
+  // exactly like `path.join`. A server-supplied ref/tag name or the wildcard
+  // capture of a refspec can therefore climb out of gitdir, or anywhere
+  // beneath it, entirely unvalidated up to this point. See GHSA-h3c3-jh3g-8hcc.
+  if (!validRef(ref, true)) {
+    throw new InvalidRefNameError(ref, cleanGitRef.clean(ref))
   }
 }
 
@@ -94,21 +104,39 @@ export class GitRefManager {
     ])) {
       const symtarget = refspec.translateOne(symrefs.get(serverRef))
       if (symtarget) {
+        // The destination (translatedRef) is validated below, but the target
+        // a symref points at is server-supplied too (the wire parser accepts
+        // `symref=HEAD:(.*)` unrestricted) and only ever passed through the
+        // refspec's plain string substitution, never checked. Left alone, a
+        // `..`-laden target is written into the file content as-is and later
+        // drives an out-of-gitdir read the next time something resolves it.
+        // See GHSA-h3c3-jh3g-8hcc.
+        assertWritableRef(symtarget)
         symrefTranslations.push([translatedRef, `ref: ${symtarget}`])
       }
     }
+    // Tags aren't translated by a refspec, but they are still a server-supplied
+    // name written straight to gitdir below, so they need the same check.
+    // Computed here (pure, no I/O) so it can be validated up front and then
+    // reused unchanged in the write step further down.
+    const tagRefsToWrite = tags
+      ? [...refs.keys()].filter(
+          serverRef =>
+            serverRef.startsWith('refs/tags') && !serverRef.endsWith('^{}')
+        )
+      : []
     // The local side of a refspec is whatever `remote.<name>.fetch` says, so a
     // config like `+refs/heads/main:index` lands a write on `.git/index`.
     // Refuse it here rather than at the write loop: `pruneTags` and `prune`
     // delete refs in between, so a later throw leaves the repository pruned
-    // and not updated. The tags added below are always `refs/tags/...`, which
-    // is never a system file, so nothing is missed by checking this early.
+    // and not updated.
     for (const [, translatedRef] of refTranslations) {
       assertWritableRef(translatedRef)
     }
     for (const [translatedRef] of symrefTranslations) {
       assertWritableRef(translatedRef)
     }
+    tagRefsToWrite.forEach(assertWritableRef)
     // Delete all current tags if the pruneTags argument is true.
     if (pruneTags) {
       const tags = await GitRefManager.listRefs({
@@ -123,16 +151,12 @@ export class GitRefManager {
       })
     }
     // Add all tags if the fetch tags argument is true.
-    if (tags) {
-      for (const serverRef of refs.keys()) {
-        if (serverRef.startsWith('refs/tags') && !serverRef.endsWith('^{}')) {
-          // Git's behavior is to only fetch tags that do not conflict with tags already present.
-          if (!(await GitRefManager.exists({ fs, gitdir, ref: serverRef }))) {
-            // Always use the object id of the tag itself, and not the peeled object id.
-            const oid = refs.get(serverRef)
-            actualRefsToWrite.set(serverRef, oid)
-          }
-        }
+    for (const serverRef of tagRefsToWrite) {
+      // Git's behavior is to only fetch tags that do not conflict with tags already present.
+      if (!(await GitRefManager.exists({ fs, gitdir, ref: serverRef }))) {
+        // Always use the object id of the tag itself, and not the peeled object id.
+        const oid = refs.get(serverRef)
+        actualRefsToWrite.set(serverRef, oid)
       }
     }
     // Combine refs and symrefs giving symrefs priority
@@ -340,6 +364,39 @@ export class GitRefManager {
   }
 
   /**
+   * Checks whether a ref names the branch HEAD points at in a repository where
+   * that branch has no commits yet.
+   *
+   * A repository created by `git init` has a HEAD pointing at a branch that
+   * does not exist on disk. Resolving that branch fails the same way resolving
+   * a misspelled ref does, so callers that want to treat the two differently
+   * need this to tell them apart.
+   *
+   * @param {Object} args
+   * @param {FSClient} args.fs - A file system implementation.
+   * @param {string} [args.gitdir=join(dir, '.git')] - [required] The [git directory](dir-vs-gitdir.md) path
+   * @param {string} args.ref - The ref to check.
+   * @returns {Promise<boolean>} - True if the ref names an unborn branch.
+   */
+  static async isUnbornBranch({ fs, gitdir, ref }) {
+    let target
+    try {
+      // depth 2 stops at the symbolic target instead of following it to an oid.
+      target = await GitRefManager.resolve({
+        fs,
+        gitdir,
+        ref: 'HEAD',
+        depth: 2,
+      })
+    } catch (err) {
+      if (err instanceof NotFoundError) return false
+      throw err
+    }
+    if (!target.startsWith('refs/heads/')) return false
+    return ref === 'HEAD' || refpaths(ref).includes(target)
+  }
+
+  /**
    * Checks if a ref exists.
    *
    * @param {Object} args
@@ -353,7 +410,8 @@ export class GitRefManager {
       await GitRefManager.expand({ fs, gitdir, ref })
       return true
     } catch (err) {
-      return false
+      if (err instanceof NotFoundError) return false
+      throw err
     }
   }
 
@@ -473,7 +531,7 @@ export class GitRefManager {
    * @returns {Promise<string[]>} - A sorted list of refs.
    */
   static async listRefs({ fs, gitdir, filepath }) {
-    const packedMap = GitRefManager.packedRefs({ fs, gitdir })
+    const packedMap = await GitRefManager.packedRefs({ fs, gitdir })
     let files = null
     try {
       files = await fs.readdirDeep(`${gitdir}/${filepath}`)
@@ -482,7 +540,7 @@ export class GitRefManager {
       files = []
     }
 
-    for (let key of (await packedMap).keys()) {
+    for (let key of packedMap.keys()) {
       // filter by prefix
       if (key.startsWith(filepath)) {
         // remove prefix

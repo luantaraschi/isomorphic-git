@@ -9,7 +9,7 @@ import { GitRefManager } from '../managers/GitRefManager.js'
 import { GitShallowManager } from '../managers/GitShallowManager.js'
 import { compareAge } from '../utils/compareAge.js'
 import { resolveFileIdInTree } from '../utils/resolveFileIdInTree.js'
-import { resolveFilepath } from '../utils/resolveFilepath.js'
+import { resolveFilepathEntry } from '../utils/resolveFilepath.js'
 
 /**
  * Get commit descriptions from the git history
@@ -21,6 +21,7 @@ import { resolveFilepath } from '../utils/resolveFilepath.js'
  * @param {string=} args.filepath optional get the commit for the filepath only
  * @param {string} args.ref
  * @param {number|void} args.depth
+ * @param {string} [args.author] - Return only commits whose author matches this case-insensitive JavaScript regular expression, tested against the author's `Name <email>` string
  * @param {boolean=} [args.force=false] do not throw error if filepath is not exist (works only for a single file). defaults to false
  * @param {boolean=} [args.follow=false] Continue listing the history of a file beyond renames (works only for a single file). defaults to false
  * @param {boolean=} [args.includeChanges=false] Include changed file object ids for each commit.
@@ -42,6 +43,7 @@ export async function _log({
   ref,
   depth,
   since,
+  author,
   force,
   follow,
   includeChanges,
@@ -50,22 +52,53 @@ export async function _log({
     typeof since === 'undefined'
       ? undefined
       : Math.floor(since.valueOf() / 1000)
+  // The pattern is a case-insensitive JavaScript regular expression that is
+  // matched against the author's "Name <email>" string.
+  const authorRegex =
+    author === undefined || author === null
+      ? undefined
+      : new RegExp(author, 'i')
+  const matchesAuthor = ({ commit }) => {
+    if (authorRegex === undefined) return true
+    if (!commit.author) return false
+    return authorRegex.test(`${commit.author.name} <${commit.author.email}>`)
+  }
+  const commits = []
   // TODO: In the future, we may want to have an API where we return a
   // async iterator that emits commits.
-  const commits = []
+  // Commits that do not match the author pattern are omitted from the
+  // result, but their history is still traversed so that file tracking and
+  // `depth` behave as they do without a filter.
+  const emittedFileCommits = filepath ? new Set() : null
+  const pushCommit = commit => {
+    if (
+      !matchesAuthor(commit) ||
+      (emittedFileCommits && emittedFileCommits.has(commit.oid))
+    ) {
+      return
+    }
+    if (emittedFileCommits) emittedFileCommits.add(commit.oid)
+    commits.push(commit)
+  }
   const shallowCommits = await GitShallowManager.read({ fs, gitdir })
   const oid = await GitRefManager.resolve({ fs, gitdir, ref })
   const tips = [await _readCommit({ fs, cache, gitdir, oid })]
+  const scheduled = new Set([tips[0].oid])
+  const arrivalOrder = new Map([[tips[0].oid, 0]])
+  let arrivals = 1
   let lastFileOid
+  let lastFileMode
   let lastCommit
   let isOk
 
   function endCommit(commit) {
-    if (isOk && filepath) commits.push(commit)
+    if (isOk && filepath) pushCommit(commit)
   }
 
   while (tips.length > 0) {
     const commit = tips.pop()
+    // File history compares successive trees and may revisit a merge ancestor.
+    if (filepath) scheduled.delete(commit.oid)
 
     // Stop the log if we've hit the age limit
     if (
@@ -76,19 +109,23 @@ export async function _log({
     }
 
     if (filepath) {
-      let vFileOid
+      let vFileEntry
       try {
-        vFileOid = await resolveFilepath({
+        vFileEntry = await resolveFilepathEntry({
           fs,
           cache,
           gitdir,
           oid: commit.commit.tree,
           filepath,
         })
-        if (lastCommit && lastFileOid !== vFileOid) {
-          commits.push(lastCommit)
+        if (
+          lastCommit &&
+          (lastFileOid !== vFileEntry.oid || lastFileMode !== vFileEntry.mode)
+        ) {
+          pushCommit(lastCommit)
         }
-        lastFileOid = vFileOid
+        lastFileOid = vFileEntry.oid
+        lastFileMode = vFileEntry.mode
         lastCommit = commit
         isOk = true
       } catch (e) {
@@ -117,23 +154,23 @@ export async function _log({
                     if (found.length === 1) {
                       found = found[0]
                       filepath = found
-                      if (lastCommit) commits.push(lastCommit)
+                      if (lastCommit) pushCommit(lastCommit)
                     } else {
                       found = false
-                      if (lastCommit) commits.push(lastCommit)
+                      if (lastCommit) pushCommit(lastCommit)
                       break
                     }
                   }
                 }
               } else {
                 filepath = found
-                if (lastCommit) commits.push(lastCommit)
+                if (lastCommit) pushCommit(lastCommit)
               }
             }
           }
           if (!found) {
             if (isOk && lastFileOid) {
-              commits.push(lastCommit)
+              pushCommit(lastCommit)
               if (!force) break
             }
             if (!force && !follow) throw e
@@ -143,7 +180,7 @@ export async function _log({
         } else throw e
       }
     } else {
-      commits.push(commit)
+      pushCommit(commit)
     }
 
     // Stop the loop if we have enough commits now.
@@ -154,13 +191,13 @@ export async function _log({
 
     // If this is not a shallow commit...
     if (!shallowCommits.has(commit.oid)) {
-      // Add the parents of this commit to the queue
-      // Note: for the case of a commit with no parents, it will concat an empty array, having no net effect.
       for (const oid of commit.commit.parent) {
-        const commit = await _readCommit({ fs, cache, gitdir, oid })
-        if (!tips.map(commit => commit.oid).includes(commit.oid)) {
-          tips.push(commit)
-        }
+        if (scheduled.has(oid)) continue
+        const parent = await _readCommit({ fs, cache, gitdir, oid })
+        if (scheduled.has(parent.oid)) continue
+        scheduled.add(parent.oid)
+        arrivalOrder.set(parent.oid, arrivals++)
+        tips.push(parent)
       }
     }
 
@@ -169,8 +206,12 @@ export async function _log({
       endCommit(commit)
     }
 
-    // Process tips in order by age
-    tips.sort((a, b) => compareAge(a.commit, b.commit))
+    // Process tips in order by age, breaking equal-timestamp ties by arrival order
+    tips.sort(
+      (a, b) =>
+        compareAge(a.commit, b.commit) ||
+        arrivalOrder.get(b.oid) - arrivalOrder.get(a.oid)
+    )
   }
   if (includeChanges) {
     for (const commit of commits) {

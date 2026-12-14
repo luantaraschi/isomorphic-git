@@ -16,6 +16,7 @@ import { GitRefManager } from '../managers/GitRefManager.js'
 import { _readObject as readObject } from '../storage/readObject.js'
 import { assertNoSymlinkInLeadingPath } from '../utils/assertNoSymlinkInLeadingPath.js'
 import { flat } from '../utils/flat.js'
+import { resolveCommit } from '../utils/resolveCommit.js'
 import { worthWalking } from '../utils/worthWalking.js'
 
 /**
@@ -34,6 +35,7 @@ import { worthWalking } from '../utils/worthWalking.js'
  * @param {boolean} [args.dryRun]
  * @param {boolean} [args.force]
  * @param {boolean} [args.track]
+ * @param {boolean} [args.restoreFromIndex]
  * @param {boolean} [args.nonBlocking]
  * @param {number} [args.batchSize]
  *
@@ -55,6 +57,7 @@ export async function _checkout({
   dryRun,
   force,
   track = true,
+  restoreFromIndex = false,
   nonBlocking = false,
   batchSize = 100,
 }) {
@@ -75,7 +78,7 @@ export async function _checkout({
     // TODO: Figure out what to do if both 'ref' and 'remote' are specified, ref already exists,
     // and is configured to track a different remote.
   } catch (err) {
-    if (ref === 'HEAD') throw err
+    if (ref === 'HEAD' || !(err instanceof NotFoundError)) throw err
     // If `ref` doesn't exist, create a new remote tracking branch
     // Figure out the commit to checkout
     const remoteRef = `${remote}/${ref}`
@@ -100,6 +103,18 @@ export async function _checkout({
     })
   }
 
+  // If `ref` is an annotated tag, use the commit it points to
+  if (!noUpdateHead) {
+    try {
+      oid = (await resolveCommit({ fs, cache, gitdir, oid })).oid
+    } catch (err) {
+      if (err instanceof NotFoundError) {
+        throw new CommitNotFetchedError(ref, err.data.what)
+      }
+      throw err
+    }
+  }
+
   // Update working dir
   if (!noCheckout) {
     let ops
@@ -114,9 +129,11 @@ export async function _checkout({
         ref,
         force,
         filepaths,
+        restoreFromIndex,
       })
     } catch (err) {
       // Throw a more helpful error message for this common mistake.
+      // Only reachable with `noUpdateHead`, otherwise the commit was already read above.
       if (err instanceof NotFoundError && err.data.what === oid) {
         throw new CommitNotFetchedError(ref, oid)
       } else {
@@ -166,15 +183,25 @@ export async function _checkout({
         await Promise.all(
           ops
             .filter(
-              ([method]) => method === 'delete' || method === 'delete-index'
+              ([method]) =>
+                method === 'delete' ||
+                method === 'delete-index' ||
+                method === 'update-blob-to-tree'
             )
             .map(async function ([method, fullpath]) {
               const filepath = `${dir}/${fullpath}`
               if (method === 'delete') {
                 await fs.rm(filepath)
+              } else if (method === 'update-blob-to-tree') {
+                // Never follow a symlink in any leading path component when removing the old file.
+                await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
+                const stats = await fs.lstat(filepath)
+                if (stats && !stats.isDirectory()) {
+                  await fs.rm(filepath)
+                }
               }
               index.delete({ filepath: fullpath })
-              if (onProgress) {
+              if (onProgress && method !== 'update-blob-to-tree') {
                 await onProgress({
                   phase: 'Updating workdir',
                   loaded: ++count,
@@ -191,14 +218,25 @@ export async function _checkout({
       { fs, gitdir, cache },
       async function (index) {
         for (const [method, fullpath] of ops) {
-          if (method === 'rmdir' || method === 'rmdir-index') {
+          if (
+            method === 'rmdir' ||
+            method === 'rmdir-index' ||
+            method === 'update-dir-to-blob'
+          ) {
             const filepath = `${dir}/${fullpath}`
             try {
-              if (method === 'rmdir') {
+              if (method === 'update-dir-to-blob') {
+                // The directory is replaced by a blob, so it has to be
+                // removed completely, nested directories first. A plain
+                // fs.rmdir fails with ENOTEMPTY when nested directories
+                // remain.
+                await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
+                await removeDirectory(fs, filepath)
+              } else if (method === 'rmdir') {
                 await fs.rmdir(filepath)
               }
               index.delete({ filepath: fullpath })
-              if (onProgress) {
+              if (onProgress && method !== 'update-dir-to-blob') {
                 await onProgress({
                   phase: 'Updating workdir',
                   loaded: ++count,
@@ -206,6 +244,11 @@ export async function _checkout({
                 })
               }
             } catch (e) {
+              if (method === 'update-dir-to-blob') {
+                // A failed removal must stop the checkout: continuing would
+                // modify other paths before the blob write fails.
+                throw e
+              }
               if (e.code === 'ENOTEMPTY') {
                 console.log(
                   `Did not delete ${fullpath} because directory is not empty`
@@ -221,7 +264,12 @@ export async function _checkout({
 
     await Promise.all(
       ops
-        .filter(([method]) => method === 'mkdir' || method === 'mkdir-index')
+        .filter(
+          ([method]) =>
+            method === 'mkdir' ||
+            method === 'mkdir-index' ||
+            method === 'update-blob-to-tree'
+        )
         .map(async function ([_, fullpath]) {
           const filepath = `${dir}/${fullpath}`
           await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
@@ -243,12 +291,19 @@ export async function _checkout({
           method === 'create' ||
           method === 'create-index' ||
           method === 'update' ||
-          method === 'mkdir-index'
+          method === 'mkdir-index' ||
+          method === 'update-dir-to-blob'
       )
+
+      // Symlinks are written after every other entry: on a case-insensitive
+      // filesystem a symlink `X` and a file `x` are one path, so creating `X`
+      // while `x` is being written would redirect that write.
+      const fileOps = eligibleOps.filter(([, , , mode]) => mode !== 0o120000)
+      const symlinkOps = eligibleOps.filter(([, , , mode]) => mode === 0o120000)
 
       const updateWorkingDirResults = await batchAllSettled(
         'Update Working Dir',
-        eligibleOps.map(
+        [...fileOps, ...symlinkOps].map(
           ([method, fullpath, oid, mode, chmod]) =>
             () =>
               updateWorkingDir({ fs, cache, gitdir, dir }, [
@@ -260,7 +315,8 @@ export async function _checkout({
               ])
         ),
         onProgress,
-        batchSize
+        batchSize,
+        fileOps.length
       )
 
       await GitIndexManager.acquire(
@@ -282,77 +338,90 @@ export async function _checkout({
       await GitIndexManager.acquire(
         { fs, gitdir, cache, allowUnmerged: true },
         async function (index) {
-          const settled = await Promise.allSettled(
-            ops
-              .filter(
-                ([method]) =>
-                  method === 'create' ||
-                  method === 'create-index' ||
-                  method === 'update' ||
-                  method === 'mkdir-index'
-              )
-              .map(async function ([method, fullpath, oid, mode, chmod]) {
-                const filepath = `${dir}/${fullpath}`
-                if (method !== 'create-index' && method !== 'mkdir-index') {
-                  // Don't write through a symlinked leading path: a parent component that
-                  // is a symlink could otherwise redirect the write outside the working
-                  // tree. git applies the same check (it does not follow symlinks here).
-                  await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
-                  const { object } = await readObject({
-                    fs,
-                    cache,
-                    gitdir,
-                    oid,
-                  })
-                  if (chmod) {
-                    // Note: the mode option of fs.write only works when creating files,
-                    // not updating them. Since the `fs` plugin doesn't expose `chmod` this
-                    // is our only option.
-                    await fs.rm(filepath)
-                  }
-                  if (mode === 0o100644) {
-                    // regular file
-                    await fs.write(filepath, object)
-                  } else if (mode === 0o100755) {
-                    // executable file
-                    await fs.write(filepath, object, { mode: 0o777 })
-                  } else if (mode === 0o120000) {
-                    // symlink
-                    await fs.writelink(filepath, object)
-                  } else {
-                    throw new InternalError(
-                      `Invalid mode 0o${mode.toString(
-                        8
-                      )} detected in blob ${oid}`
-                    )
-                  }
-                }
-
-                const stats = await fs.lstat(filepath)
-                // We can't trust the executable bit returned by lstat on Windows,
-                // so we need to preserve this value from the TREE.
-                // TODO: Figure out how git handles this internally.
-                if (mode === 0o100755) {
-                  stats.mode = 0o755
-                }
-                // Submodules are present in the git index but use a unique mode different from trees
-                if (method === 'mkdir-index') {
-                  stats.mode = 0o160000
-                }
-                index.insert({
-                  filepath: fullpath,
-                  stats,
-                  oid,
-                })
-                if (onProgress) {
-                  await onProgress({
-                    phase: 'Updating workdir',
-                    loaded: ++count,
-                    total,
-                  })
-                }
-              })
+          const writes = ops.filter(
+            ([method]) =>
+              method === 'create' ||
+              method === 'create-index' ||
+              method === 'update' ||
+              method === 'mkdir-index' ||
+              method === 'update-dir-to-blob'
           )
+          let settled = []
+          // Symlinks are written after every other entry: on a case-insensitive
+          // filesystem a symlink `X` and a file `x` are one path, so creating `X`
+          // while `x` is being written would redirect that write.
+          for (const symlinks of [false, true]) {
+            settled = settled.concat(
+              await Promise.allSettled(
+                writes
+                  .filter(([, , , mode]) => (mode === 0o120000) === symlinks)
+                  .map(async function ([method, fullpath, oid, mode, chmod]) {
+                    const filepath = `${dir}/${fullpath}`
+                    if (method !== 'create-index' && method !== 'mkdir-index') {
+                      // Don't write through a symlinked leading path: a parent component that
+                      // is a symlink could otherwise redirect the write outside the working
+                      // tree. git applies the same check (it does not follow symlinks here).
+                      await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
+                      const { object } = await readObject({
+                        fs,
+                        cache,
+                        gitdir,
+                        oid,
+                      })
+                      if (chmod) {
+                        // Note: the mode option of fs.write only works when creating files,
+                        // not updating them. Since the `fs` plugin doesn't expose `chmod` this
+                        // is our only option.
+                        await fs.rm(filepath)
+                      }
+                      if (mode !== 0o120000) {
+                        await removeSymlinkAt(fs, filepath)
+                      }
+                      if (mode === 0o100644) {
+                        // regular file
+                        await fs.write(filepath, object)
+                      } else if (mode === 0o100755) {
+                        // executable file
+                        await fs.write(filepath, object, { mode: 0o777 })
+                      } else if (mode === 0o120000) {
+                        // symlink
+                        await fs.writelink(filepath, object)
+                      } else {
+                        throw new InternalError(
+                          `Invalid mode 0o${mode.toString(
+                            8
+                          )} detected in blob ${oid}`
+                        )
+                      }
+                    }
+
+                    const stats = await fs.lstat(filepath)
+                    // We can't trust the executable bit returned by lstat on Windows,
+                    // so we need to preserve this value from the TREE.
+                    // TODO: Figure out how git handles this internally.
+                    if (mode === 0o100755) {
+                      stats.mode = 0o755
+                    }
+                    // Submodules are present in the git index but use a unique mode different from trees
+                    if (method === 'mkdir-index') {
+                      stats.mode = 0o160000
+                    }
+                    index.insert({
+                      filepath: fullpath,
+                      stats,
+                      oid,
+                    })
+                    if (onProgress) {
+                      await onProgress({
+                        phase: 'Updating workdir',
+                        loaded: ++count,
+                        total,
+                      })
+                    }
+                  })
+              )
+            )
+          }
           const rejections = []
           for (const result of settled) {
             if (result.status === 'rejected') {
@@ -406,14 +475,23 @@ async function analyze({
   ref,
   force,
   filepaths,
+  restoreFromIndex,
 }) {
   let count = 0
-  return _walk({
+  let filemode
+  const getFilemode = async () => {
+    if (filemode === undefined) {
+      const config = await GitConfigManager.get({ fs, gitdir })
+      filemode = Boolean(await config.get('core.filemode'))
+    }
+    return filemode
+  }
+  const ops = await _walk({
     fs,
     cache,
     dir,
     gitdir,
-    trees: [TREE({ ref }), WORKDIR(), STAGE()],
+    trees: [restoreFromIndex ? STAGE() : TREE({ ref }), WORKDIR(), STAGE()],
     map: async function (fullpath, [commit, workdir, stage]) {
       if (fullpath === '.') return
       // match against base paths
@@ -438,10 +516,17 @@ async function analyze({
         // Ignore workdir files that are not tracked and not part of the new commit.
         case '001':
           // OK, make an exception for explicitly named files.
-          if (force && filepaths && filepaths.includes(fullpath)) {
+          if (
+            !restoreFromIndex &&
+            force &&
+            filepaths &&
+            filepaths.includes(fullpath)
+          ) {
             return ['delete', fullpath]
           }
-          return
+          // Marker to detect untracked children in `reduce`. Filtered out
+          // before the ops are returned.
+          return ['untracked', fullpath]
         // New entries
         case '010': {
           switch (await commit.type()) {
@@ -548,6 +633,9 @@ async function analyze({
         case '101': {
           switch (await stage.type()) {
             case 'tree': {
+              if (workdir && (await workdir.type()) !== 'tree') {
+                return ['rmdir-index', fullpath, 'workdir-not-tree']
+              }
               return ['rmdir-index', fullpath]
             }
             case 'blob': {
@@ -648,9 +736,43 @@ async function analyze({
               }
             }
             case 'tree-blob': {
-              return ['update-dir-to-blob', fullpath, await commit.oid()]
+              // An ancestor visited only to reach selected descendants must
+              // not replace the entire directory, even in a forced checkout.
+              if (!isPathWithinSelection(fullpath, filepaths)) {
+                return ['conflict', fullpath]
+              }
+              // The index describes a tree, but the workdir might have been
+              // replaced by a symlink (or another non-directory entry).
+              if (workdir && (await workdir.type()) !== 'tree') {
+                return ['conflict', fullpath]
+              }
+              return [
+                'update-dir-to-blob',
+                fullpath,
+                await commit.oid(),
+                await commit.mode(),
+              ]
             }
             case 'blob-tree': {
+              // An ancestor visited only to reach selected descendants must
+              // not replace the file or drop its index entry unless selected.
+              if (!isPathWithinSelection(fullpath, filepaths)) {
+                return ['conflict', fullpath]
+              }
+              // A file replaced by a directory discards workdir modifications,
+              // so protect local changes like the blob-blob case does.
+              if (workdir && !force) {
+                const workdirMode = await workdir.mode()
+                const stageMode = await stage.mode()
+                if (
+                  (await workdir.oid()) !== (await stage.oid()) ||
+                  (workdirMode >> 12 === 0b1010) !==
+                    (stageMode >> 12 === 0b1010) ||
+                  ((await getFilemode()) && workdirMode !== stageMode)
+                ) {
+                  return ['conflict', fullpath]
+                }
+              }
               return ['update-blob-to-tree', fullpath]
             }
             case 'commit-commit': {
@@ -676,7 +798,24 @@ async function analyze({
       children = flat(children)
       if (!parent) {
         return children
-      } else if (parent && parent[0] === 'rmdir') {
+      } else if (
+        parent &&
+        (parent[0] === 'rmdir' || parent[0] === 'update-dir-to-blob')
+      ) {
+        // Replacing a tracked directory with a file would delete untracked
+        // children, so report a conflict unless the checkout is forced.
+        if (
+          parent[0] === 'update-dir-to-blob' &&
+          !force &&
+          children.some(
+            ([method, , workdirType]) =>
+              method === 'untracked' ||
+              (method === 'rmdir-index' && workdirType === 'workdir-not-tree')
+          )
+        ) {
+          children.push(['conflict', parent[1]])
+          return children
+        }
         children.push(parent)
         return children
       } else {
@@ -685,6 +824,55 @@ async function analyze({
       }
     },
   })
+  // Internal markers are not operations.
+  return ops.filter(([method]) => method !== 'untracked')
+}
+
+/**
+ * Returns true if `fullpath` is unselected-free (no `filepaths` filter) or matches/lies under
+ * any requested checkout path rather than being traversed solely as an ancestor directory.
+ *
+ * @param {string} fullpath
+ * @param {string[] | undefined} filepaths
+ * @returns {boolean}
+ */
+function isPathWithinSelection(fullpath, filepaths) {
+  if (!filepaths) return true
+  return filepaths.some(base => {
+    const root = base && base.replace(/\/$/, '')
+    return (
+      !root ||
+      root === '.' ||
+      fullpath === root ||
+      fullpath.startsWith(`${root}/`)
+    )
+  })
+}
+
+/**
+ * Remove a directory and everything inside it, deepest directories first.
+ *
+ * @param {import('../models/FileSystem.js').FileSystem} fs
+ * @param {string} dir - absolute path of the directory to remove
+ */
+async function removeDirectory(fs, dir) {
+  // Never read through a symbolic link, including the removal root.
+  const root = await fs.lstat(dir)
+  if (!root) return
+  if (root.isSymbolicLink() || !root.isDirectory()) {
+    throw new CheckoutConflictError([dir])
+  }
+  const entries = await fs.readdir(dir)
+  for (const entry of entries) {
+    const fullpath = `${dir}/${entry}`
+    const stats = await fs.lstat(fullpath)
+    if (stats.isDirectory()) {
+      await removeDirectory(fs, fullpath)
+    } else {
+      await fs.rm(fullpath)
+    }
+  }
+  await fs.rmdir(dir)
 }
 
 async function updateIndex({ index, fullpath, stats, oid }) {
@@ -708,6 +896,9 @@ async function updateWorkingDir(
     const { object } = await readObject({ fs, cache, gitdir, oid })
     if (chmod) {
       await fs.rm(filepath)
+    }
+    if (mode !== 0o120000) {
+      await removeSymlinkAt(fs, filepath)
     }
     if (mode === 0o100644) {
       // regular file
@@ -734,11 +925,33 @@ async function updateWorkingDir(
   return [fullpath, oid, stats]
 }
 
-async function batchAllSettled(operationName, tasks, onProgress, batchSize) {
+/**
+ * On a case-insensitive filesystem a tracked symlink whose name differs only in
+ * case (`X` for `x`) can already sit at the destination of a file. Remove it, so
+ * the file is written in its place instead of through it.
+ */
+async function removeSymlinkAt(fs, filepath) {
+  const stats = await fs.lstat(filepath)
+  if (stats && stats.isSymbolicLink()) await fs.rm(filepath)
+}
+
+async function batchAllSettled(
+  operationName,
+  tasks,
+  onProgress,
+  batchSize,
+  // No batch spans this index, so the tasks from it on only start once every
+  // task before it has settled.
+  startBatchAt = tasks.length
+) {
   const results = []
   const rejections = []
-  for (let i = 0; i < tasks.length; i += batchSize) {
-    const batch = tasks.slice(i, i + batchSize).map(task => task())
+  for (let i = 0, end; i < tasks.length; i = end) {
+    end = Math.min(
+      i + batchSize,
+      i < startBatchAt ? startBatchAt : tasks.length
+    )
+    const batch = tasks.slice(i, end).map(task => task())
     const batchResults = await Promise.allSettled(batch)
     batchResults.forEach(result => {
       if (result.status === 'fulfilled') {

@@ -4,6 +4,7 @@ import { UnmergedPathsError } from '../errors/UnmergedPathsError.js'
 import { GitIndex } from '../models/GitIndex.js'
 import { compareStats } from '../utils/compareStats.js'
 import { acquireLock } from '../utils/lock.js'
+import { normalizeStats } from '../utils/normalizeStats.js'
 
 const IndexCache = Symbol('IndexCache')
 
@@ -52,7 +53,16 @@ async function isIndexStale(fs, filepath, cache) {
 
   const currStats = await fs.lstat(filepath)
   if (currStats === null) return false
-  return compareStats(savedStats, currStats)
+  if (compareStats(savedStats, currStats)) return true
+  // compareStats only looks at whole seconds, but the index is often rewritten
+  // in the same second with the same size (an entry got a new oid). Both stats
+  // come from the same fs, so compare the full timestamps too.
+  const saved = normalizeStats(savedStats)
+  const curr = normalizeStats(currStats)
+  return (
+    saved.mtimeNanoseconds !== curr.mtimeNanoseconds ||
+    saved.ctimeNanoseconds !== curr.ctimeNanoseconds
+  )
 }
 
 export class GitIndexManager {
@@ -91,12 +101,30 @@ export class GitIndexManager {
       if (unmergedPaths.length && !allowUnmerged)
         throw new UnmergedPathsError(unmergedPaths)
 
-      result = await closure(index)
+      try {
+        result = await closure(index)
+      } catch (err) {
+        // A failed closure may already have mutated the in-memory index. Drop
+        // it so the next acquire reloads the unchanged index from disk, rather
+        // than flushing a half-applied change that was never written.
+        theIndexCache.map.delete(filepath)
+        theIndexCache.stats.delete(filepath)
+        throw err
+      }
       if (index._dirty) {
         // Acquire a file lock while we're writing the index file
         // let fileLock = await Lock(filepath)
-        const buffer = await index.toObject()
-        await fs.write(filepath, buffer)
+        try {
+          const buffer = await index.toObject()
+          await fs.write(filepath, buffer)
+        } catch (err) {
+          // The change never reached the disk. Drop the cached index, as for
+          // a failed closure, so the next acquire reloads the index from disk
+          // rather than flushing the change of an operation that failed.
+          theIndexCache.map.delete(filepath)
+          theIndexCache.stats.delete(filepath)
+          throw err
+        }
         // Update cached stat value
         theIndexCache.stats.set(filepath, await fs.lstat(filepath))
         index._dirty = false

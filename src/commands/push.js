@@ -43,6 +43,7 @@ import { writeReceivePackRequest } from '../wire/writeReceivePackRequest.js'
  * @param {boolean} [args.delete = false]
  * @param {string} [args.url]
  * @param {string} [args.corsProxy]
+ * @param {AbortSignal} [args.signal]
  * @param {Object<string, string>} [args.headers]
  *
  * @returns {Promise<PushResult>}
@@ -66,6 +67,7 @@ export async function _push({
   delete: _delete = false,
   corsProxy,
   headers = {},
+  signal,
 }) {
   const ref = _ref || (await _currentBranch({ fs, gitdir }))
   if (typeof ref === 'undefined') {
@@ -114,6 +116,7 @@ export async function _push({
     url,
     headers,
     protocolVersion: 1,
+    signal,
   })
   const auth = httpRemote.auth // hack to get new credentials from CredentialManager API
   let fullRemoteRef
@@ -137,6 +140,7 @@ export async function _push({
       }
     }
   }
+  const isRemoteTag = fullRemoteRef.startsWith('refs/tags/')
   const oldoid =
     httpRemote.refs.get(fullRemoteRef) ||
     '0000000000000000000000000000000000000000'
@@ -161,13 +165,20 @@ export async function _push({
 
     // If remote branch is present, look for a common merge base.
     if (oldoid !== '0000000000000000000000000000000000000000') {
-      // trick to speed up common force push scenarios
-      const mergebase = await _findMergeBase({
-        fs,
-        cache,
-        gitdir,
-        oids: [oid, oldoid],
-      })
+      // Speeds up common force-push / thin-pack scenarios. The advertised
+      // remote tip may be absent locally (e.g. remote advanced since clone);
+      // that is normal and must not surface as NotFoundError from merge-base.
+      let mergebase = []
+      try {
+        mergebase = await _findMergeBase({
+          fs,
+          cache,
+          gitdir,
+          oids: [oid, oldoid],
+        })
+      } catch (e) {
+        mergebase = []
+      }
       for (const oid of mergebase) finish.push(oid)
       if (thinPack) {
         skipObjects = await listObjects({ fs, cache, gitdir, oids: mergebase })
@@ -220,7 +231,7 @@ export async function _push({
     if (!force) {
       // Is it a tag that already exists?
       if (
-        fullRef.startsWith('refs/tags') &&
+        isRemoteTag &&
         oldoid !== '0000000000000000000000000000000000000000'
       ) {
         throw new PushRejectedError('tag-exists')
@@ -269,6 +280,7 @@ export async function _push({
     auth,
     headers,
     body: [...packstream1, ...packstream2],
+    signal,
   })
   const { packfile, progress } = await GitSideBand.demux(res.body)
   if (onMessage) {
@@ -284,15 +296,10 @@ export async function _push({
   }
 
   // Update the local copy of the remote ref
-  if (
-    remote &&
-    result.ok &&
-    result.refs[fullRemoteRef].ok &&
-    !fullRef.startsWith('refs/tags')
-  ) {
+  if (remote && result.ok && result.refs[fullRemoteRef].ok && !isRemoteTag) {
     // TODO: I think this should actually be using a refspec transform rather than assuming 'refs/remotes/{remote}'
     const ref = `refs/remotes/${remote}/${fullRemoteRef.replace(
-      'refs/heads',
+      'refs/heads/',
       ''
     )}`
     if (_delete) {

@@ -10,11 +10,352 @@ import {
   log,
   remove,
   resolveRef,
+  writeBlob,
+  writeCommit,
+  writeRef,
+  writeTree,
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
 describe('log', () => {
+  it('does not emit shared ancestors twice in merge history (#2488)', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    const a = await commit({
+      fs,
+      dir,
+      message: 'A\n',
+      author,
+      committer: author,
+    })
+    const b = await commit({
+      fs,
+      dir,
+      message: 'B\n',
+      parent: [a],
+      author,
+      committer: author,
+    })
+    const c = await commit({
+      fs,
+      dir,
+      message: 'C\n',
+      parent: [a],
+      author,
+      committer: author,
+    })
+    await commit({
+      fs,
+      dir,
+      message: 'M\n',
+      parent: [b, c],
+      author,
+      committer: author,
+    })
+
+    const commits = await log({ fs, dir, ref: 'main' })
+    const messages = commits.map(x => x.commit.message.trim())
+    expect(messages).toEqual(['M', 'B', 'C', 'A'])
+  })
+
+  it('processes equal-timestamp tips in arrival order matching git', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir, defaultBranch: 'main' })
+    const authorT = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    const authorNewer = {
+      ...authorT,
+      timestamp: 1700000001,
+    }
+    const a = await commit({
+      fs,
+      dir,
+      message: 'A\n',
+      author: authorT,
+      committer: authorT,
+    })
+    const y = await commit({
+      fs,
+      dir,
+      message: 'Y\n',
+      parent: [a],
+      author: authorT,
+      committer: authorT,
+    })
+    const x = await commit({
+      fs,
+      dir,
+      message: 'X\n',
+      parent: [y],
+      author: authorT,
+      committer: authorT,
+    })
+    const b = await commit({
+      fs,
+      dir,
+      message: 'B\n',
+      parent: [x],
+      author: authorT,
+      committer: authorT,
+    })
+    const c = await commit({
+      fs,
+      dir,
+      message: 'C\n',
+      parent: [a],
+      author: authorNewer,
+      committer: authorNewer,
+    })
+    await commit({
+      fs,
+      dir,
+      message: 'M\n',
+      parent: [b, c],
+      author: authorNewer,
+      committer: authorNewer,
+    })
+
+    const commits = await log({ fs, dir, ref: 'main' })
+    const messages = commits.map(x => x.commit.message.trim())
+    expect(messages).toEqual(['M', 'C', 'B', 'A', 'X', 'Y'])
+  })
+
+  it('retains the shared ancestor for file history under clock skew', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir, defaultBranch: 'main' })
+    const blobOid = await writeBlob({ fs, dir, blob: Buffer.from('content') })
+    const tree = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100644', path: 'file.txt', oid: blobOid, type: 'blob' }],
+    })
+    const createCommit = (message, parent, age) => {
+      const author = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp: 1700000000 + age,
+        timezoneOffset: 0,
+      }
+      return writeCommit({
+        fs,
+        dir,
+        commit: { message, tree, parent, author, committer: author },
+      })
+    }
+    const ancestor = await createCommit('Ancestor', [], 4)
+    const first = await createCommit('First parent', [ancestor], 3)
+    const second = await createCommit('Second parent', [ancestor], 2)
+    const merge = await createCommit('Merge', [first, second], 5)
+
+    const commits = await log({ fs, dir, ref: merge })
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual([
+      'Merge',
+      'First parent',
+      'Ancestor',
+      'Second parent',
+    ])
+
+    const fileHistory = await log({
+      fs,
+      dir,
+      ref: merge,
+      filepath: 'file.txt',
+    })
+    expect(fileHistory.map(({ oid }) => oid)).toEqual([ancestor])
+  })
+
+  it('emits a shared file-history ancestor only once', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    const createTree = async content => {
+      const oid = await writeBlob({ fs, dir, blob: Buffer.from(content) })
+      return writeTree({
+        fs,
+        dir,
+        tree: [{ mode: '100644', path: 'file.txt', oid, type: 'blob' }],
+      })
+    }
+    const original = await createTree('original')
+    const modified = await createTree('modified')
+    const createCommit = (message, parent, tree, age) => {
+      const author = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp: 1700000000 + age,
+        timezoneOffset: 0,
+      }
+      return writeCommit({
+        fs,
+        dir,
+        commit: { message, tree, parent, author, committer: author },
+      })
+    }
+    const ancestor = await createCommit('Ancestor', [], original, 4)
+    const first = await createCommit('First parent', [ancestor], original, 3)
+    const second = await createCommit('Second parent', [ancestor], modified, 2)
+    const merge = await createCommit('Merge', [first, second], original, 5)
+
+    const commits = await log({ fs, dir, ref: merge, filepath: 'file.txt' })
+    expect(commits.map(({ oid }) => oid)).toEqual([ancestor, second])
+  })
+
+  it('does not re-walk re-scheduled same-second merge ancestors for filepath', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir, defaultBranch: 'main' })
+    const parentSpec = [
+      [],
+      [0],
+      [0],
+      [1, 0, 2],
+      [0, 2, 3],
+      [4],
+      [5, 1],
+      [6, 0, 2],
+      [4, 6],
+      [8, 6, 7],
+      [9],
+      [9, 10],
+      [11, 9],
+      [11, 9, 12],
+      [9, 12, 13],
+      [9, 10],
+      [15, 14, 11],
+      [16, 9],
+      [10, 17],
+      [16, 17, 9],
+      [11, 15, 9],
+      [9, 16, 19],
+      [17, 9, 16],
+      [20, 4],
+      [22, 9, 21],
+      [24, 9, 16],
+      [5, 8, 13],
+      [9, 16, 24],
+      [27, 0, 2],
+      [28, 6, 4],
+    ]
+    const fBlob = await writeBlob({ fs, dir, blob: Buffer.from('hello\n') })
+    const fTree = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100644', path: 'f.txt', oid: fBlob, type: 'blob' }],
+    })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    const oids = []
+    for (let i = 0; i < parentSpec.length; i++) {
+      const b = await writeBlob({ fs, dir, blob: Buffer.from(`v${i}\n`) })
+      const tree =
+        i === 0
+          ? fTree
+          : await writeTree({
+              fs,
+              dir,
+              tree: [
+                { mode: '100644', path: `extra${i}.txt`, oid: b, type: 'blob' },
+                { mode: '100644', path: 'f.txt', oid: fBlob, type: 'blob' },
+              ],
+            })
+      const oid = await writeCommit({
+        fs,
+        dir,
+        commit: {
+          message: `c${i}\n`,
+          tree,
+          parent: parentSpec[i].map(p => oids[p]),
+          author,
+          committer: author,
+        },
+      })
+      oids.push(oid)
+    }
+
+    let readCalls = 0
+    const origRead = fs.read.bind(fs)
+    fs.read = (...args) => {
+      readCalls++
+      return origRead(...args)
+    }
+    const commits = await log({ fs, dir, ref: oids[29], filepath: 'f.txt' })
+    expect(commits.map(({ oid }) => oid)).toEqual([oids[0]])
+    expect(readCalls).toBeLessThan(1000)
+  })
+
+  it('includes commits that only change a file mode', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: 0,
+    }
+    const oid = await writeBlob({
+      fs,
+      dir,
+      blob: Buffer.from('#!/bin/sh\n'),
+    })
+    const regularTree = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100644', path: 'script.sh', oid, type: 'blob' }],
+    })
+    const regularCommit = await writeCommit({
+      fs,
+      dir,
+      commit: {
+        message: 'Add script\n',
+        tree: regularTree,
+        parent: [],
+        author,
+        committer: author,
+      },
+    })
+    const executableTree = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100755', path: 'script.sh', oid, type: 'blob' }],
+    })
+    const executableCommit = await writeCommit({
+      fs,
+      dir,
+      commit: {
+        message: 'Make script executable\n',
+        tree: executableTree,
+        parent: [regularCommit],
+        author,
+        committer: author,
+      },
+    })
+    await writeRef({
+      fs,
+      dir,
+      ref: 'refs/heads/main',
+      value: executableCommit,
+      force: true,
+    })
+
+    const commits = await log({ fs, dir, ref: 'main', filepath: 'script.sh' })
+
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual([
+      'Make script executable',
+      'Add script',
+    ])
+  })
+
   it('includes changed file object ids when includeChanges is true', async () => {
     const { fs, dir } = await makeFixture('test-init')
     const author = {
@@ -841,5 +1182,178 @@ dGs=
         },
       ]
     `)
+  })
+
+  it('filters commits by author', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    const alice = {
+      name: 'Alice',
+      email: 'alice@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: 0,
+    }
+    const bob = {
+      name: 'Bob',
+      email: 'bob@example.com',
+      timestamp: 1262356980,
+      timezoneOffset: 0,
+    }
+    await init({ fs, dir })
+    await fs.write(path.join(dir, 'a.txt'), 'a')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({ fs, dir, author: alice, message: 'Alice first' })
+    await fs.write(path.join(dir, 'a.txt'), 'b')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({ fs, dir, author: bob, message: 'Bob only' })
+    await fs.write(path.join(dir, 'a.txt'), 'c')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({ fs, dir, author: alice, message: 'Alice second' })
+
+    const all = await log({ fs, dir })
+    expect(all.map(({ commit }) => commit.message.trim())).toEqual([
+      'Alice second',
+      'Bob only',
+      'Alice first',
+    ])
+
+    // Match by author name.
+    const byName = await log({ fs, dir, author: 'Alice' })
+    expect(byName.map(({ commit }) => commit.message.trim())).toEqual([
+      'Alice second',
+      'Alice first',
+    ])
+
+    // The pattern is case-insensitive and matches the "Name <email>" string.
+    const byEmail = await log({ fs, dir, author: 'BOB@EXAMPLE' })
+    expect(byEmail.map(({ commit }) => commit.message.trim())).toEqual([
+      'Bob only',
+    ])
+
+    // The pattern is a regular expression, so metacharacters are active:
+    // the "." in the pattern matches the "." in the email address.
+    const byRegex = await log({ fs, dir, author: 'alice.example' })
+    expect(byRegex.map(({ commit }) => commit.message.trim())).toEqual([
+      'Alice second',
+      'Alice first',
+    ])
+
+    // A pattern that matches nothing resolves to an empty array.
+    await expect(log({ fs, dir, author: 'nobody' })).resolves.toEqual([])
+
+    // An invalid regular expression rejects.
+    await expect(log({ fs, dir, author: '(' })).rejects.toThrow(
+      /Invalid regular expression/
+    )
+  })
+
+  it('author filter matches the author, not the committer', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    const alice = {
+      name: 'Alice',
+      email: 'alice@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: 0,
+    }
+    const bob = {
+      name: 'Bob',
+      email: 'bob@example.com',
+      timestamp: 1262356980,
+      timezoneOffset: 0,
+    }
+    await init({ fs, dir })
+    await fs.write(path.join(dir, 'a.txt'), 'a')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({
+      fs,
+      dir,
+      author: alice,
+      committer: bob,
+      message: 'Alice authored, Bob committed',
+    })
+
+    const byAuthor = await log({ fs, dir, author: 'Alice' })
+    expect(byAuthor.map(({ commit }) => commit.message.trim())).toEqual([
+      'Alice authored, Bob committed',
+    ])
+
+    // Bob only appears as the committer, so the filter must not match him.
+    await expect(log({ fs, dir, author: 'Bob' })).resolves.toEqual([])
+  })
+
+  it('author filter counts depth against matching commits', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    const alice = {
+      name: 'Alice',
+      email: 'alice@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: 0,
+    }
+    const bob = {
+      name: 'Bob',
+      email: 'bob@example.com',
+      timestamp: 1262356980,
+      timezoneOffset: 0,
+    }
+    await init({ fs, dir })
+    for (let i = 0; i < 5; i++) {
+      await fs.write(path.join(dir, 'a.txt'), `content ${i}`)
+      await add({ fs, dir, filepath: 'a.txt' })
+      // Commits are listed newest-first, so alternate authors with i.
+      await commit({
+        fs,
+        dir,
+        author: i % 2 === 0 ? alice : bob,
+        message: `Commit ${i}`,
+      })
+    }
+
+    // Like `git log --author --max-count`, `depth` limits the number of
+    // *matching* commits, so the walk continues past commits by Bob.
+    const commits = await log({ fs, dir, author: 'Alice', depth: 2 })
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual([
+      'Commit 4',
+      'Commit 2',
+    ])
+  })
+
+  it('author filter combines with filepath', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    const alice = {
+      name: 'Alice',
+      email: 'alice@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: 0,
+    }
+    const bob = {
+      name: 'Bob',
+      email: 'bob@example.com',
+      timestamp: 1262356980,
+      timezoneOffset: 0,
+    }
+    await init({ fs, dir })
+    await fs.write(path.join(dir, 'a.txt'), 'a')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({ fs, dir, author: alice, message: 'Alice first' })
+    await fs.write(path.join(dir, 'a.txt'), 'b')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({ fs, dir, author: bob, message: 'Bob only' })
+    await fs.write(path.join(dir, 'a.txt'), 'c')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({ fs, dir, author: alice, message: 'Alice second' })
+
+    const all = await log({ fs, dir, filepath: 'a.txt' })
+    expect(all.map(({ commit }) => commit.message.trim())).toEqual([
+      'Alice second',
+      'Bob only',
+      'Alice first',
+    ])
+
+    // File tracking still sees every content change, but only Alice's
+    // commits are listed.
+    const byAuthor = await log({ fs, dir, filepath: 'a.txt', author: 'Alice' })
+    expect(byAuthor.map(({ commit }) => commit.message.trim())).toEqual([
+      'Alice second',
+      'Alice first',
+    ])
   })
 })

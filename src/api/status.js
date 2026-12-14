@@ -12,6 +12,7 @@ import { _readObject } from '../storage/readObject.js'
 import { assertParameter } from '../utils/assertParameter.js'
 import { compareStats } from '../utils/compareStats.js'
 import { discoverGitdir } from '../utils/discoverGitdir.js'
+import { hasCrlfInIndex } from '../utils/hasCrlfInIndex.js'
 import { hashObject } from '../utils/hashObject.js'
 import { join } from '../utils/join.js'
 
@@ -105,7 +106,16 @@ export async function status({
 
     const H = treeOid !== null // head
     const I = indexEntry !== null // index
-    const W = stats !== null // working dir
+    // `lstat` resolves names case-insensitively on filesystems like macOS
+    // and Windows, so `ReAdMe.Md` returns the stats of `README.md`. For a
+    // filepath tracked under that exact name (H or I) the leniency is what
+    // core.ignorecase wants: the working copy is found. For any other
+    // filepath it fabricates a file that is not there, turning 'absent'
+    // into '*added', so confirm every segment exists exactly as spelled by
+    // listing each parent directory.
+    const W =
+      stats !== null &&
+      (H || I || (await hasExactCasePath({ fs, dir, filepath })))
 
     const getWorkdirOid = async () => {
       if (I && !compareStats(indexEntry, stats)) {
@@ -116,20 +126,34 @@ export async function status({
         // CRLF checkout of an LF blob reads as modified.
         const config = await GitConfigManager.get({ fs, gitdir: updatedGitdir })
         const autocrlf = await config.get('core.autocrlf')
-        const object = await fs.read(join(dir, filepath), { autocrlf })
+        const object = await fs.read(join(dir, filepath), {
+          autocrlf,
+          hasCrlfInIndex: () =>
+            hasCrlfInIndex({
+              fs,
+              cache,
+              gitdir: updatedGitdir,
+              entry: indexEntry,
+            }),
+        })
         const workdirOid = await hashObject({
           gitdir: updatedGitdir,
           type: 'blob',
           object,
         })
-        // If the oid in the index === working dir oid but stats differed update cache
-        if (refresh && I && indexEntry.oid === workdirOid) {
+        // If the oid in the index === working dir oid but stats differed update cache.
+        // An intent-to-add entry is left alone: inserting it again would stage it.
+        if (
+          refresh &&
+          I &&
+          !indexEntry.flags.intentToAdd &&
+          indexEntry.oid === workdirOid
+        ) {
           // and as long as our fs.stats aren't bad.
           // size of -1 happens over a BrowserFS HTTP Backend that doesn't serve Content-Length headers
           // (like the Karma webserver) because BrowserFS HTTP Backend uses HTTP HEAD requests to do fs.stat
           if (stats.size !== -1) {
-            // We don't await this so we can return faster for one-off cases.
-            GitIndexManager.acquire(
+            await GitIndexManager.acquire(
               { fs, gitdir: updatedGitdir, cache },
               async function (index) {
                 index.insert({ filepath, stats, oid: workdirOid })
@@ -190,6 +214,33 @@ export async function status({
   }
 }
 
+// Walks `filepath` segment by segment under `dir`, requiring each name to
+// appear exactly as spelled in the parent directory's `readdir` listing.
+// Directory listings report the case actually stored on disk even when
+// `lstat` resolves names case-insensitively. Names are compared in Unicode
+// normal form, since macOS may list `é` decomposed when it was passed composed.
+async function hasExactCasePath({ fs, dir, filepath }) {
+  const segments = filepath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(segment => segment !== '' && segment !== '.')
+  let parent = dir
+  for (const segment of segments) {
+    let entries
+    try {
+      entries = await fs._readdir(parent)
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false
+      throw err
+    }
+    if (!entries.some(entry => entry.normalize() === segment.normalize())) {
+      return false
+    }
+    parent = join(parent, segment)
+  }
+  return true
+}
+
 async function getOidAtPath({ fs, cache, gitdir: updatedGitdir, tree, path }) {
   if (typeof path === 'string') path = path.split('/')
   const dirname = path.shift()
@@ -230,6 +281,7 @@ async function getHeadTree({ fs, cache, gitdir: updatedGitdir }) {
     if (e instanceof NotFoundError) {
       return []
     }
+    throw e
   }
   const { tree } = await _readTree({ fs, cache, gitdir: updatedGitdir, oid })
   return tree

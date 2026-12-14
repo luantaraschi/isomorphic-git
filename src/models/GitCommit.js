@@ -1,4 +1,5 @@
 import { InternalError } from '../errors/InternalError.js'
+import { ParseError } from '../errors/ParseError.js'
 import { formatAuthor } from '../utils/formatAuthor.js'
 import { indent } from '../utils/indent.js'
 import { normalizeNewlines } from '../utils/normalizeNewlines.js'
@@ -71,14 +72,34 @@ export class GitCommit {
     const obj = {
       parent: [],
     }
-    for (const h of hs) {
-      const key = h.slice(0, h.indexOf(' '))
-      const value = h.slice(h.indexOf(' ') + 1)
-      if (Array.isArray(obj[key])) {
-        obj[key].push(value)
-      } else {
-        obj[key] = value
-      }
+    const keyOf = h => h.slice(0, h.indexOf(' '))
+    const valueOf = h => h.slice(h.indexOf(' ') + 1)
+    // Git reads the start of a commit by position: one `tree`, then the
+    // `parent` lines that follow it directly. Anything after that run is an
+    // extra header that git keeps but never interprets, so a `tree` or
+    // `parent` further down must not count here either. Reading them would
+    // give the same oid a different tree, or a different ancestry, than git
+    // and every other implementation reports.
+    if (hs.length === 0 || keyOf(hs[0]) !== 'tree') {
+      throw new ParseError(
+        'tree as the first commit header',
+        keyOf(hs[0] || '')
+      )
+    }
+    obj.tree = valueOf(hs[0])
+    let index = 1
+    while (index < hs.length && keyOf(hs[index]) === 'parent') {
+      obj.parent.push(valueOf(hs[index]))
+      index++
+    }
+    const seen = new Set(['tree', 'parent'])
+    for (; index < hs.length; index++) {
+      const key = keyOf(hs[index])
+      // The first occurrence of a single-valued header wins, the way canonical
+      // git reads them.
+      if (seen.has(key)) continue
+      seen.add(key)
+      obj[key] = valueOf(hs[index])
     }
     if (obj.author) {
       obj.author = parseAuthor(obj.author)
@@ -122,15 +143,21 @@ export class GitCommit {
     return this._commit
   }
 
+  /** Return the verification payload without signature headers, preserving the stored content. */
   withoutSignature() {
-    const commit = normalizeNewlines(this._commit)
-    if (commit.indexOf('\ngpgsig') === -1) return commit
-    const headers = commit.slice(0, commit.indexOf('\ngpgsig'))
-    const message = commit.slice(
-      commit.indexOf('-----END PGP SIGNATURE-----\n') +
-        '-----END PGP SIGNATURE-----\n'.length
-    )
-    return normalizeNewlines(headers + '\n' + message)
+    const commit = this._commit
+    let inSignature = false
+    const headers = GitCommit.justHeaders(commit)
+      .split('\n')
+      .filter(line => {
+        if (!line.startsWith(' ')) {
+          inSignature =
+            line.startsWith('gpgsig ') || line.startsWith('gpgsig-sha256 ')
+        }
+        return !inSignature
+      })
+      .join('\n')
+    return headers + '\n\n' + commit.slice(commit.indexOf('\n\n') + 2)
   }
 
   isolateSignature() {

@@ -5,10 +5,15 @@ import { EmptyCommitError } from '../errors/EmptyCommitError.js'
 import { MissingNameError } from '../errors/MissingNameError.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
 import { NoCommitError } from '../errors/NoCommitError.js'
+import { NotFoundError } from '../errors/NotFoundError.js'
+import { ObjectTypeError } from '../errors/ObjectTypeError.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
+import { GitAnnotatedTag } from '../models/GitAnnotatedTag.js'
 import { GitCommit } from '../models/GitCommit.js'
 import { GitTree } from '../models/GitTree.js'
+import { hasObject } from '../storage/hasObject.js'
+import { _readObject as readObject } from '../storage/readObject.js'
 import { _writeObject as writeObject } from '../storage/writeObject.js'
 import { flatFileListToDirectoryStructure } from '../utils/flatFileListToDirectoryStructure.js'
 import { normalizeAuthorObject } from '../utils/normalizeAuthorObject.js'
@@ -85,10 +90,14 @@ export async function _commit({
       gitdir,
       ref,
     })
-    refCommit = await readCommit({ fs, gitdir, oid: refOid, cache: {} })
-  } catch {
+  } catch (err) {
+    if (!(err instanceof NotFoundError)) throw err
     // We assume that there's no commit and this is the initial commit
     initialCommit = true
+  }
+
+  if (!initialCommit && (amend || disallowEmpty)) {
+    refCommit = await readCommit({ fs, gitdir, oid: refOid, cache })
   }
 
   if (amend && initialCommit) {
@@ -125,7 +134,10 @@ export async function _commit({
   return GitIndexManager.acquire(
     { fs, gitdir, cache, allowUnmerged: false },
     async function (index) {
-      const inodes = flatFileListToDirectoryStructure(index.entries)
+      // Entries added with `git add --intent-to-add` are not part of the tree
+      const inodes = flatFileListToDirectoryStructure(
+        index.entries.filter(entry => !entry.flags.intentToAdd)
+      )
       const inode = inodes.get('.')
       if (!tree) {
         tree = await constructTree({ fs, gitdir, inode, dryRun })
@@ -141,8 +153,24 @@ export async function _commit({
       } else {
         // ensure that the parents are oids, not refs
         parent = await Promise.all(
-          parent.map(p => {
-            return GitRefManager.resolve({ fs, gitdir, ref: p })
+          parent.map(async p => {
+            let oid = await GitRefManager.resolve({ fs, gitdir, ref: p })
+            // If `p` is an annotated tag, use the commit it points to.
+            // Parents are not required to exist locally.
+            while (await hasObject({ fs, cache, gitdir, oid })) {
+              const { type, object } = await readObject({
+                fs,
+                cache,
+                gitdir,
+                oid,
+              })
+              if (type === 'commit') break
+              if (type !== 'tag') {
+                throw new ObjectTypeError(oid, type, 'commit')
+              }
+              oid = GitAnnotatedTag.from(object).parse().object
+            }
+            return oid
           })
         )
       }

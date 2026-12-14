@@ -9,6 +9,10 @@ import {
   resolveRef,
   init,
   add,
+  annotatedTag,
+  writeTag,
+  status,
+  statusMatrix,
 } from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
@@ -259,6 +263,115 @@ describe('commit', () => {
     expect(_tree).toEqual(tree)
   })
 
+  it('custom parent given as an annotated tag', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-commit')
+    const { oid: originalOid } = (await log({ fs, gitdir, depth: 1 }))[0]
+    await annotatedTag({
+      fs,
+      gitdir,
+      ref: 'parent-tag',
+      object: originalOid,
+      message: 'annotated tag',
+      tagger: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+    })
+    // Test
+    const sha = await commit({
+      fs,
+      gitdir,
+      parent: ['parent-tag'],
+      author: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+      message: 'Commit on top of a tag',
+    })
+    // the parent should be the commit, not the tag object
+    const { commit: c } = await readCommit({ fs, gitdir, oid: sha })
+    expect(c.parent).toEqual([originalOid])
+  })
+
+  it('custom parent given as an annotated tag oid', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-commit')
+    const { oid: originalOid } = (await log({ fs, gitdir, depth: 1 }))[0]
+    await annotatedTag({
+      fs,
+      gitdir,
+      ref: 'parent-tag',
+      object: originalOid,
+      message: 'annotated tag',
+      tagger: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+    })
+    const tagOid = await resolveRef({ fs, gitdir, ref: 'parent-tag' })
+    // Test
+    const sha = await commit({
+      fs,
+      gitdir,
+      parent: [tagOid],
+      author: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+      message: 'Commit on top of a tag',
+    })
+    // the parent should be the commit, not the tag object
+    const { commit: c } = await readCommit({ fs, gitdir, oid: sha })
+    expect(c.parent).toEqual([originalOid])
+  })
+
+  it('custom parent given as an annotated tag of a missing commit', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-commit')
+    const missingOid = '1111111111111111111111111111111111111111'
+    const tagOid = await writeTag({
+      fs,
+      gitdir,
+      tag: {
+        object: missingOid,
+        type: 'commit',
+        tag: 'missing-tag',
+        tagger: {
+          name: 'Mr. Test',
+          email: 'mrtest@example.com',
+          timestamp: 1262356920,
+          timezoneOffset: -0,
+        },
+        message: 'annotated tag of a missing commit',
+      },
+    })
+    // Test
+    const sha = await commit({
+      fs,
+      gitdir,
+      parent: [tagOid],
+      author: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+      message: 'Commit on top of a tag of a missing commit',
+    })
+    // the parent should be the missing commit, not the tag object
+    const { commit: c } = await readCommit({ fs, gitdir, oid: sha })
+    expect(c.parent).toEqual([missingOid])
+  })
+
   it('throw error if missing author', async () => {
     // Setup
     const { fs, gitdir } = await makeFixtureAsSubmodule('test-commit')
@@ -491,5 +604,69 @@ describe('commit', () => {
     }
     expect(error).not.toBeNull()
     expect(error instanceof Errors.NoCommitError).toBe(true)
+  })
+
+  it('leaves intent-to-add entries out of the tree', async () => {
+    // Setup: `b.txt` was added with `git add -N`
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-GitIndex-v3')
+    const { commit: parentCommit } = (await log({ fs, gitdir, depth: 1 }))[0]
+    // Test
+    const sha = await commit({
+      fs,
+      gitdir,
+      author: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+      message: 'Second commit',
+    })
+    const { commit: newCommit } = await readCommit({ fs, gitdir, oid: sha })
+    expect(newCommit.tree).toBe(parentCommit.tree)
+  })
+
+  it('leaves intent-to-add entries out of the tree after status refreshes their stats', async () => {
+    // Setup: `b.txt` was added with `git add -N` and is still empty
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-GitIndex-v3')
+    const { commit: parentCommit } = (await log({ fs, gitdir, depth: 1 }))[0]
+    await fs.write(path.join(dir, 'b.txt'), '')
+    // Test
+    await status({ fs, dir, gitdir, filepath: 'b.txt' })
+    const sha = await commit({
+      fs,
+      gitdir,
+      author: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+      message: 'Second commit',
+    })
+    const { commit: newCommit } = await readCommit({ fs, gitdir, oid: sha })
+    expect(newCommit.tree).toBe(parentCommit.tree)
+  })
+
+  it('leaves intent-to-add entries out of the tree after statusMatrix refreshes their stats', async () => {
+    // Setup: `b.txt` was added with `git add -N` and is still empty
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-GitIndex-v3')
+    const { commit: parentCommit } = (await log({ fs, gitdir, depth: 1 }))[0]
+    await fs.write(path.join(dir, 'b.txt'), '')
+    // Test
+    await statusMatrix({ fs, dir, gitdir })
+    const sha = await commit({
+      fs,
+      gitdir,
+      author: {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      },
+      message: 'Second commit',
+    })
+    const { commit: newCommit } = await readCommit({ fs, gitdir, oid: sha })
+    expect(newCommit.tree).toBe(parentCommit.tree)
   })
 })
