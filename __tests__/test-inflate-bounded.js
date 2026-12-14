@@ -49,7 +49,8 @@ describe('bounded inflate', () => {
   it('stops a pack object whose body is larger than its header says', async () => {
     const payload = Buffer.alloc(8 * 1024 * 1024, 0)
     const pack = packWithBlob(payload, 10)
-    const before = process.memoryUsage().external
+    const measure = typeof process.memoryUsage === 'function'
+    const before = measure ? process.memoryUsage().external : 0
     let error = null
     try {
       await listpack([pack], async () => {})
@@ -58,8 +59,10 @@ describe('bounded inflate', () => {
     }
     expect(error).not.toBe(null)
     expect(error.message).toMatch(/Inflated object size/)
-    const grewMB = (process.memoryUsage().external - before) / 1024 / 1024
-    expect(grewMB).toBeLessThan(4)
+    if (measure) {
+      const grewMB = (process.memoryUsage().external - before) / 1024 / 1024
+      expect(grewMB).toBeLessThan(4)
+    }
   })
 
   it('stops inflate past the caller limit', async () => {

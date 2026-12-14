@@ -2,6 +2,7 @@
 import diff from 'diff-lines'
 import { expect as jestExpect } from 'expect'
 import { _resetLock } from 'isomorphic-git/internal-apis'
+import { bind } from 'jest-each'
 import prettyFormat from 'pretty-format'
 
 function assertSnapshot(object, snapshot) {
@@ -170,6 +171,7 @@ export function installSpecRetry(attempts = 3, perAttemptMs = 75000) {
   }
   // Preserve `it.skip` / `it.only` and any other sub-helpers.
   Object.assign(retryingIt, originalIt)
+  retryingIt.each = bind(retryingIt)
   retryingIt.__retryWrapped = true
   globalObj.it = retryingIt
 }

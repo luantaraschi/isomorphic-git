@@ -120,6 +120,9 @@ export async function makeZenFS(dir) {
     readable,
     writable: { backend: InMemory },
   })
+  // ZenFS also updates ctime when a read changes atime. That makes Git
+  // treat an unchanged file as stale on the next index comparison.
+  root.attributes.set('no_atime', true)
   const mountpoint = `/fixture-${fixtureCount++}`
   _fs.mount(mountpoint, root)
   liveMounts.push(mountpoint)

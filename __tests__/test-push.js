@@ -461,11 +461,11 @@ describe('push', () => {
         signal,
       })
     } catch (err) {
-      error = err.message
+      error = err
     }
 
     if (abortController) {
-      expect(error).toContain('The operation was aborted')
+      expect(error.name).toBe('AbortError')
     } else {
       expect(error).toBeNull()
       expect(res).toBeTruthy()

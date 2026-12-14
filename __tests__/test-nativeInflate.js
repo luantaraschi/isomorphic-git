@@ -6,6 +6,10 @@ import { nativeInflate } from '../src/utils/nativeInflate.js'
 
 import { corruptZlibCases } from './__helpers__/corruptZlib.js'
 
+// Native stream errors can cross Jest's VM boundary. Firefox rejects
+// corrupt streams with a DOMException.
+const nativeErrorTags = ['[object Error]', '[object DOMException]']
+
 const describeNative =
   typeof DecompressionStream === 'function' &&
   typeof Blob === 'function' &&
@@ -32,8 +36,8 @@ describeNative('nativeInflate', () => {
     const original = await new Response(stream).arrayBuffer().catch(err => err)
     const error = await nativeInflate(bytes).catch(err => err)
 
-    expect(Object.prototype.toString.call(original)).toBe('[object Error]')
-    expect(Object.prototype.toString.call(error)).toBe('[object Error]')
+    expect(nativeErrorTags).toContain(Object.prototype.toString.call(original))
+    expect(nativeErrorTags).toContain(Object.prototype.toString.call(error))
     expect(error.message.length).toBeGreaterThan(0)
     if (original.name === 'TypeError' && original.message === '') {
       expect(error.name).toBe('DecompressionError')
@@ -54,8 +58,7 @@ describeNative('nativeInflate', () => {
       } catch (err) {
         error = err
       }
-      // Native stream errors can originate outside Jest's VM realm.
-      expect(Object.prototype.toString.call(error)).toBe('[object Error]')
+      expect(nativeErrorTags).toContain(Object.prototype.toString.call(error))
       expect(error.message.length).toBeGreaterThan(0)
       expect(error.message).not.toMatch(/internal error|file an issue/)
     })

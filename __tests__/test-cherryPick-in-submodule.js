@@ -922,12 +922,12 @@ describe('cherryPick in submodule', () => {
     expect(error.code).toBe(Errors.MissingNameError.code)
   })
   it('cherry-pick of a commit that deletes a file removes it from the index (submodule)', async () => {
-    const { fs: fssp, dir: dirsp } = await makeFixture(
-      'superproject-cherry-delete'
-    )
-    const { dir: dirsm, gitdir: gitdirsm } = await makeFixture(
-      'tmp-cherry-delete-sub'
-    )
+    const {
+      fssp,
+      dirsp,
+      dir: dirsm,
+      gitdir: gitdirsm,
+    } = await makeSuperprojectAndSubmodule('tmp-cherry-delete-sub')
     await fssp._mkdir(join(dirsp, '.git'))
     await fssp._mkdir(join(dirsp, '.git', 'modules'))
     await fssp._cp(gitdirsm, join(dirsp, '.git', 'modules', 'mysubmodule'), {

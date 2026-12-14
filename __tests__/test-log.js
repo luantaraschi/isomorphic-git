@@ -1241,9 +1241,7 @@ dGs=
     await expect(log({ fs, dir, author: 'nobody' })).resolves.toEqual([])
 
     // An invalid regular expression rejects.
-    await expect(log({ fs, dir, author: '(' })).rejects.toThrow(
-      /Invalid regular expression/
-    )
+    await expect(log({ fs, dir, author: '(' })).rejects.toThrow(SyntaxError)
   })
 
   it('author filter matches the author, not the committer', async () => {
