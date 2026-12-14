@@ -225,14 +225,6 @@ module.exports = function (config) {
           process: require.resolve('process/browser'),
         }),
         new webpack.DefinePlugin({
-          // Use JSON.stringify so an *unset* token becomes an empty string (falsy)
-          // rather than the literal string 'undefined' (truthy) — otherwise the
-          // GitHub push/fetch suite runs with an invalid token and fails with 401
-          // instead of being skipped. When set (e.g. a CI secret), the real token
-          // is injected.
-          'process.env.TEST_PUSH_GITHUB_TOKEN': JSON.stringify(
-            process.env.TEST_PUSH_GITHUB_TOKEN || ''
-          ),
           // When set, index.webpack.js loads ONLY the Service Worker probe spec
           // (test-sw-probe.js) so an iOS-over-HTTPS diagnostic run stays fast and
           // avoids the mixed-content failures a full HTTPS suite would hit.
@@ -331,10 +323,12 @@ module.exports = function (config) {
     // options.browsers.push('ChromeCanaryHeadlessNoSandbox')
   }
 
-  // SW_PROBE_ONLY runs are a one-off diagnostic (a single browser over HTTPS);
-  // skip the "only re-run failed browsers" filter, which would otherwise drop the
-  // target browser if a previous run had already marked it successful.
-  if (!process.env.TEST_NO_BROWSERS && !process.env.SW_PROBE_ONLY) {
+  // CI and the standalone SW probe must run even after a previous success.
+  if (
+    !process.env.CI &&
+    !process.env.TEST_NO_BROWSERS &&
+    !process.env.SW_PROBE_ONLY
+  ) {
     // Only re-run browsers that failed in the previous run.
     options.browsers =
       require('./__tests__/__helpers__/karma-load-successful-browsers.cjs').filter(

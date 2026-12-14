@@ -114,8 +114,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # This is a comma-separated list of Karma launchers
-        karma-launcher: ${{ fromJSON(format('[{0}]', '"ChromeHeadlessNoSandbox","FirefoxHeadless","bs_edge","bs_safari","bs_ios_safari","bs_android_chrome"')) }}
+        # Fork and Dependabot PRs cannot use the BrowserStack secrets.
+        karma-launcher: >-
+          ${{ fromJSON((github.event.pull_request.head.repo.fork || github.actor == 'dependabot[bot]')
+              && '["ChromeHeadlessNoSandbox","FirefoxHeadless"]'
+              || '["ChromeHeadlessNoSandbox","FirefoxHeadless","bs_edge","bs_safari","bs_ios_safari","bs_android_chrome"]') }}
 
       # Our BrowserStack plan allows up to 5 parallel tests. We limit each workflow to 2 to avoid the limit.
       max-parallel: 2
@@ -167,12 +170,9 @@ jobs:
           npx nps test.teardown || true
           exit $code
         env:
-          BROWSER_STACK_USERNAME: ${{ secrets.BROWSER_STACK_USERNAME }}
-          BROWSER_STACK_ACCESS_KEY: ${{ secrets.BROWSER_STACK_ACCESS_KEY }}
-          SAUCE_USERNAME: ${{ secrets.SAUCE_USERNAME }}
-          SAUCE_ACCESS_KEY: ${{ secrets.SAUCE_ACCESS_KEY }}
+          BROWSER_STACK_USERNAME: ${{ startsWith(matrix.karma-launcher, 'bs_') && secrets.BROWSER_STACK_USERNAME || '' }}
+          BROWSER_STACK_ACCESS_KEY: ${{ startsWith(matrix.karma-launcher, 'bs_') && secrets.BROWSER_STACK_ACCESS_KEY || '' }}
           TEST_BROWSERS: ${{ matrix.karma-launcher }}
-          TEST_PUSH_GITHUB_TOKEN: ${{ secrets.TEST_PUSH_GITHUB_TOKEN }}
 
       - name: Save test results
         if: ${{ !cancelled() }}
